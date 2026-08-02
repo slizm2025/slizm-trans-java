@@ -1,0 +1,5 @@
+com/slizm/trans/infrastructure/storage/SettingsStore.class
+com/slizm/trans/infrastructure/llm/ConnectionTester.class
+com/slizm/trans/infrastructure/windows/UiaSelectionSidecarClient.class
+com/slizm/trans/AppModel.class
+com/slizm/trans/infrastructure/storage/SecretStore.class

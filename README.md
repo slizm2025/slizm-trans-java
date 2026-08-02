@@ -15,6 +15,7 @@ Windows 划词翻译桌面应用（JavaFX + UIA sidecar）。
 - 系统托盘 + 浮动结果面板
 - Windows 全局热键（JNA `RegisterHotKey`）
 - C# UIA 选区侧车协议与 Java 客户端
+- UIA TextPattern 父级/文档节点遍历与剪贴板复制回退（Ctrl+C；终端使用 Ctrl+Shift+C）
 - 单元测试与 Windows MSI 打包脚本
 
 平台限制：
@@ -27,8 +28,8 @@ Windows 划词翻译桌面应用（JavaFX + UIA sidecar）。
 
 - JDK 17+
 - Maven 3.9+
-- Windows 运行时：.NET 8（构建/运行 UIA 侧车）
-- 可选：jpackage（打包 MSI）
+- 构建 UIA 侧车：.NET 8 SDK；自包含发布后运行时无需单独安装 .NET
+- MSI 打包：JDK `jpackage` 与 WiX 7 CLI（首次使用需接受 WiX 7 OSMF EULA）
 
 ## 构建与测试
 
@@ -55,8 +56,10 @@ export SLIZM_TRANS_SIDECAR=/path/to/UiaSelection.exe
 
 ```powershell
 cd native/UiaSelection
-dotnet publish -c Release -r win-x64 --self-contained false -o publish
+dotnet publish -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o publish
 ```
+
+侧车采用自包含 single-file 发布，并在启动时自动提取 WPF 原生运行库，目标机器不需要预装 .NET 8 Runtime。
 
 侧车 stdout 协议：
 
@@ -68,6 +71,15 @@ dotnet publish -c Release -r win-x64 --self-contained false -o publish
   "error": null
 }
 ```
+
+选区读取策略：
+
+1. 通过快捷键触发时先记录源窗口句柄，并将其传给侧车；
+2. 在源窗口、当前焦点元素及其父级中查找 UI Automation `TextPattern`；
+3. 对浏览器、Office、Electron、PDF 查看器和终端等 UIA 支持不完整的应用，回退到复制快捷键并读取 Windows 剪贴板；
+4. 普通窗口发送 `Ctrl+C`，Windows Terminal/Cascadia/Console 窗口发送 `Ctrl+Shift+C`。
+
+管理员权限窗口、密码框、受保护或扫描 PDF、没有复制能力的画布，以及被 UIPI 阻止输入注入的窗口仍可能无法读取。侧车不会把 `ValuePattern` 的整个控件值或 `Name` 标签误当成选中文本。
 
 ## 打包 MSI（Windows）
 
@@ -101,6 +113,8 @@ dotnet publish -c Release -r win-x64 --self-contained false -o publish
 2. 点击“测试连接”
 3. 录制或确认划词快捷键并保存
 4. 在任意窗口选中文本，按快捷键或托盘“翻译当前选区”
+   - 优先读取 UI Automation TextPattern；浏览器、Office、Electron、PDF 等应用必要时回退到复制快捷键
+   - Windows Terminal 使用 Ctrl+Shift+C；管理员窗口、受保护/扫描文档和不支持复制的画布可能无法读取
 5. 查看浮动面板，可复制译文
 
 ## 目录结构

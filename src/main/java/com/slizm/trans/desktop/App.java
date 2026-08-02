@@ -1,20 +1,36 @@
 package com.slizm.trans.desktop;
 
 import com.slizm.trans.AppModel;
+import com.slizm.trans.infrastructure.windows.WindowsDarkTitleBar;
 import javafx.application.Application;
 import javafx.application.Platform;
 import javafx.fxml.FXMLLoader;
 import javafx.scene.Parent;
 import javafx.scene.Scene;
+import javafx.scene.image.Image;
 import javafx.stage.Stage;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.net.URL;
+
 public class App extends Application {
     private static final Logger log = LoggerFactory.getLogger(App.class);
+    private static final String SETTINGS_WINDOW_TITLE = "SlizmTrans 设置";
+    private static final int[] ICON_SIZES = {16, 24, 32, 48, 64, 128, 256};
 
     private AppModel appModel;
     private Stage settingsStage;
+
+    /** 任务栏与标题栏图标：多尺寸都给，系统按 DPI 挑最合适的。 */
+    private static void loadStageIcons(Stage stage) {
+        for (int size : ICON_SIZES) {
+            URL url = App.class.getResource("/icons/app-" + size + ".png");
+            if (url != null) {
+                stage.getIcons().add(new Image(url.toExternalForm()));
+            }
+        }
+    }
 
     @Override
     public void start(Stage primaryStage) {
@@ -31,9 +47,42 @@ public class App extends Application {
             SettingsController controller = loader.getController();
             controller.setAppModel(appModel);
 
-            primaryStage.setTitle("SlizmTrans 设置");
-            primaryStage.setScene(new Scene(root, 520, 620));
-            primaryStage.setResizable(false);
+            // 悬浮面板的语言快切通过桥接回到 AppModel：保存配置并按需重译。
+            Panel.setLanguageBridge(new Panel.LanguageBridge() {
+                @Override
+                public String sourceLanguage() {
+                    return appModel.getSettings().getSourceLanguage();
+                }
+
+                @Override
+                public String targetLanguage() {
+                    return appModel.getSettings().getTargetLanguage();
+                }
+
+                @Override
+                public String promptPresetId() {
+                    return appModel.getSettings().getPromptPreset();
+                }
+
+                @Override
+                public void languagesChanged(String source, String target, String retranslateText) {
+                    appModel.applyQuickLanguages(source, target, retranslateText);
+                }
+            });
+
+            primaryStage.setTitle(SETTINGS_WINDOW_TITLE);
+            primaryStage.setScene(new Scene(root, 560, 800));
+            // 内容区带滚动，窗口允许缩放以适配小屏幕。
+            primaryStage.setResizable(true);
+            primaryStage.setMinWidth(520);
+            primaryStage.setMinHeight(480);
+            loadStageIcons(primaryStage);
+            // 原生标题栏切深色：HWND 在每次 show 之后才有效，重复应用无副作用。
+            primaryStage.showingProperty().addListener((obs, was, showing) -> {
+                if (showing) {
+                    Platform.runLater(() -> WindowsDarkTitleBar.apply(SETTINGS_WINDOW_TITLE));
+                }
+            });
             primaryStage.setOnCloseRequest(e -> {
                 e.consume();
                 primaryStage.hide();
@@ -41,6 +90,8 @@ public class App extends Application {
 
             appModel.setSettingsVisibilityHandler(visible -> {
                 if (visible) {
+                    // 面板上可能刚快捷切换过语言，重新打开设置时按当前配置刷新。
+                    controller.loadFromModel();
                     primaryStage.show();
                     primaryStage.toFront();
                 } else {
@@ -50,7 +101,13 @@ public class App extends Application {
 
             Tray.init(appModel, this::exitApplication);
             appModel.start();
-            primaryStage.show();
+            // 已配置过 API Key 时静默启动到托盘；仅首次运行（未配置）才弹出设置窗口引导配置。
+            boolean needsSetup = appModel.getApiKey() == null || appModel.getApiKey().isBlank();
+            if (needsSetup) {
+                primaryStage.show();
+            } else {
+                log.info("检测到已有配置，启动到系统托盘（双击托盘图标可打开设置）");
+            }
             log.info("SlizmTrans 已启动");
         } catch (Exception e) {
             log.error("应用启动失败", e);

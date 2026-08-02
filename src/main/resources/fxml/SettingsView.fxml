@@ -2,46 +2,125 @@
 
 <?import javafx.geometry.Insets?>
 <?import javafx.scene.control.Button?>
+<?import javafx.scene.control.CheckBox?>
+<?import javafx.scene.control.ComboBox?>
 <?import javafx.scene.control.Label?>
 <?import javafx.scene.control.PasswordField?>
+<?import javafx.scene.control.ScrollPane?>
+<?import javafx.scene.control.Separator?>
+<?import javafx.scene.control.TextArea?>
 <?import javafx.scene.control.TextField?>
 <?import javafx.scene.layout.HBox?>
+<?import javafx.scene.layout.Region?>
 <?import javafx.scene.layout.VBox?>
 
-<VBox xmlns="http://javafx.com/javafx/21"
-      xmlns:fx="http://javafx.com/fxml"
-      fx:controller="com.slizm.trans.desktop.SettingsController"
-      spacing="12">
-    <padding>
-        <Insets top="18" right="18" bottom="18" left="18"/>
-    </padding>
+<ScrollPane xmlns="http://javafx.com/javafx/21"
+            xmlns:fx="http://javafx.com/fxml"
+            fx:controller="com.slizm.trans.desktop.SettingsController"
+            stylesheets="@../css/settings.css"
+            fitToWidth="true"
+            hbarPolicy="NEVER"
+            styleClass="settings-scroll">
+    <VBox spacing="13">
+        <padding>
+            <Insets top="22" right="26" bottom="20" left="26"/>
+        </padding>
 
-    <Label text="API Base URL" style="-fx-font-weight: bold;"/>
-    <TextField fx:id="baseUrlField" promptText="https://api.openai.com/v1"/>
+        <VBox spacing="3">
+            <HBox spacing="8" alignment="CENTER_LEFT">
+                <Label text="❯" styleClass="wordmark-prompt"/>
+                <Label text="SlizmTrans" styleClass="wordmark"/>
+                <Label text="--settings" styleClass="wordmark-arg"/>
+            </HBox>
+            <Label text="# 选中文字，按下快捷键，读懂它" styleClass="wordmark-sub"/>
+        </VBox>
 
-    <Label text="API Key" style="-fx-font-weight: bold;"/>
-    <PasswordField fx:id="apiKeyField"/>
+        <!-- 接口 -->
+        <HBox>
+            <Label text="# 接口" styleClass="section-title"/>
+        </HBox>
+        <VBox spacing="4">
+            <Label text="API 地址" styleClass="field-label"/>
+            <TextField fx:id="baseUrlField" styleClass="mono" promptText="https://api.openai.com/v1"/>
+        </VBox>
+        <VBox spacing="4">
+            <Label text="API Key" styleClass="field-label"/>
+            <PasswordField fx:id="apiKeyField" styleClass="mono" promptText="sk-..."/>
+        </VBox>
+        <VBox spacing="4">
+            <Label text="模型" styleClass="field-label"/>
+            <TextField fx:id="modelField" styleClass="mono" promptText="gpt-4o-mini"/>
+        </VBox>
 
-    <Label text="Model Name" style="-fx-font-weight: bold;"/>
-    <TextField fx:id="modelField" promptText="gpt-4o-mini"/>
+        <!-- 语言 -->
+        <HBox>
+            <Label text="# 语言" styleClass="section-title"/>
+        </HBox>
+        <HBox spacing="12">
+            <VBox spacing="4" HBox.hgrow="ALWAYS">
+                <Label text="译文语言" styleClass="field-label"/>
+                <ComboBox fx:id="targetLanguageBox" maxWidth="Infinity"/>
+            </VBox>
+            <VBox spacing="4" HBox.hgrow="ALWAYS">
+                <Label text="原文语言" styleClass="field-label"/>
+                <ComboBox fx:id="sourceLanguageBox" maxWidth="Infinity"/>
+            </VBox>
+        </HBox>
+        <Label text="中英混排的内容选「自动检测」，两种语言都会被译成目标语言。翻译弹窗底部也可随时快捷切换。"
+               styleClass="hint" wrapText="true"/>
 
-    <Label text="Target Language" style="-fx-font-weight: bold;"/>
-    <TextField fx:id="targetLanguageField" promptText="zh-Hans"/>
+        <!-- 提示词 -->
+        <HBox>
+            <Label text="# 提示词" styleClass="section-title"/>
+        </HBox>
+        <HBox spacing="10" alignment="CENTER_LEFT">
+            <ComboBox fx:id="promptPresetBox" prefWidth="200"/>
+            <Button text="恢复默认" onAction="#handleResetPrompt"/>
+        </HBox>
+        <TextArea fx:id="promptArea" styleClass="mono, prompt-area" wrapText="true" prefRowCount="7"/>
+        <Label text="{source} 会被替换为源语言指令，{target} 会被替换为目标语言。编辑内置模板后会自动转为「自定义」；输出格式与防注入指令由程序自动追加，无需写在模板里。"
+               styleClass="hint" wrapText="true"/>
 
-    <Label text="Source Language" style="-fx-font-weight: bold;"/>
-    <TextField fx:id="sourceLanguageField" promptText="auto"/>
+        <!-- 输出内容 -->
+        <HBox>
+            <Label text="# 输出内容" styleClass="section-title"/>
+        </HBox>
+        <VBox spacing="7">
+            <CheckBox fx:id="phoneticCheck" text="显示原文音标（IPA，单词/短语时给出）"/>
+            <CheckBox fx:id="explanationCheck" text="显示详细解释（含义、语气与常见用法）"/>
+            <CheckBox fx:id="examplesCheck" text="显示示例句子（两句例句 + 对应译文）"/>
+        </VBox>
+        <Label text="全部关闭时只输出最基本的译文。" styleClass="hint" wrapText="true"/>
 
-    <Label text="划词快捷键" style="-fx-font-weight: bold;"/>
-    <HBox spacing="10" alignment="CENTER_LEFT">
-        <TextField fx:id="hotkeyField" editable="false" prefWidth="220"/>
-        <Button fx:id="recordHotkeyButton" text="录制" onAction="#handleRecordHotkey"/>
-    </HBox>
-    <Label fx:id="hotkeyStatusLabel" text=""/>
+        <!-- 快捷键 -->
+        <HBox>
+            <Label text="# 快捷键" styleClass="section-title"/>
+        </HBox>
+        <HBox spacing="10" alignment="CENTER_LEFT">
+            <TextField fx:id="hotkeyField" styleClass="mono" editable="false" prefWidth="200"/>
+            <Button fx:id="recordHotkeyButton" text="录制" onAction="#handleRecordHotkey"/>
+            <Label fx:id="hotkeyStatusLabel" styleClass="hint" wrapText="true"/>
+        </HBox>
 
-    <HBox spacing="10">
-        <Button fx:id="testButton" text="测试连接" onAction="#handleTestConnection"/>
-        <Button text="保存" onAction="#handleSave"/>
-    </HBox>
+        <!-- 记录 -->
+        <HBox>
+            <Label text="# 记录" styleClass="section-title"/>
+        </HBox>
+        <HBox spacing="10" alignment="CENTER_LEFT">
+            <Button text="打开记录文件夹" onAction="#handleOpenHistory"/>
+            <Label fx:id="historyPathLabel" styleClass="code-tag" wrapText="true"/>
+        </HBox>
+        <Label text="每次翻译成功后按天追加一行到 history-日期.jsonl，保留最近 30 天。"
+               styleClass="hint" wrapText="true"/>
 
-    <Label fx:id="statusLabel" wrapText="true"/>
-</VBox>
+        <Separator/>
+
+        <HBox spacing="10" alignment="CENTER_LEFT">
+            <Button fx:id="testButton" text="测试连接" onAction="#handleTestConnection"/>
+            <Region HBox.hgrow="ALWAYS"/>
+            <Button text="保存设置" styleClass="primary" defaultButton="true" onAction="#handleSave"/>
+        </HBox>
+
+        <Label fx:id="statusLabel" styleClass="status" wrapText="true"/>
+    </VBox>
+</ScrollPane>

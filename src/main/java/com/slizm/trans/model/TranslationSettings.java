@@ -19,6 +19,13 @@ public class TranslationSettings {
     private String targetLanguage;
     private String sourceLanguage;
     private String hotkey;
+    // 提示词：内置预设 id（general/dev）或 custom；自定义正文单独保存，切回内置也不丢。
+    private String promptPreset = "general";
+    private String customPrompt = "";
+    // 输出选项：默认全关，只输出最基本的译文。
+    private boolean showPhonetic;
+    private boolean showExplanation;
+    private boolean showExamples;
 
     public TranslationSettings() {
         this(DEFAULT.baseURL, DEFAULT.modelName, DEFAULT.targetLanguage, DEFAULT.sourceLanguage, DEFAULT.hotkey);
@@ -37,7 +44,13 @@ public class TranslationSettings {
     }
 
     public TranslationSettings copy() {
-        return new TranslationSettings(baseURL, modelName, targetLanguage, sourceLanguage, hotkey);
+        TranslationSettings copy = new TranslationSettings(baseURL, modelName, targetLanguage, sourceLanguage, hotkey);
+        copy.promptPreset = promptPreset;
+        copy.customPrompt = customPrompt;
+        copy.showPhonetic = showPhonetic;
+        copy.showExplanation = showExplanation;
+        copy.showExamples = showExamples;
+        return copy;
     }
 
     public void validate() {
@@ -48,6 +61,14 @@ public class TranslationSettings {
         requireNonBlank(hotkey, "Hotkey");
         if (!baseURL.startsWith("http://") && !baseURL.startsWith("https://")) {
             throw new IllegalArgumentException("API Base URL 必须以 http:// 或 https:// 开头");
+        }
+        if (!"auto".equalsIgnoreCase(sourceLanguage)
+                && sourceLanguage.equalsIgnoreCase(targetLanguage)) {
+            throw new IllegalArgumentException("Source Language 和 Target Language 不能相同");
+        }
+        if (PromptPresets.CUSTOM_ID.equalsIgnoreCase(promptPreset == null ? "" : promptPreset)
+                && (customPrompt == null || customPrompt.isBlank())) {
+            throw new IllegalArgumentException("自定义提示词不能为空");
         }
     }
 
@@ -97,6 +118,52 @@ public class TranslationSettings {
         this.hotkey = hotkey == null ? null : hotkey.trim().toUpperCase();
     }
 
+    public String getPromptPreset() {
+        return promptPreset;
+    }
+
+    public void setPromptPreset(String promptPreset) {
+        // 空值回退到默认预设，老配置文件缺字段时不至于进入非法状态。
+        this.promptPreset = promptPreset == null || promptPreset.isBlank() ? "general" : promptPreset.trim();
+    }
+
+    public String getCustomPrompt() {
+        return customPrompt;
+    }
+
+    public void setCustomPrompt(String customPrompt) {
+        this.customPrompt = customPrompt == null ? "" : customPrompt.trim();
+    }
+
+    public boolean isShowPhonetic() {
+        return showPhonetic;
+    }
+
+    public void setShowPhonetic(boolean showPhonetic) {
+        this.showPhonetic = showPhonetic;
+    }
+
+    public boolean isShowExplanation() {
+        return showExplanation;
+    }
+
+    public void setShowExplanation(boolean showExplanation) {
+        this.showExplanation = showExplanation;
+    }
+
+    public boolean isShowExamples() {
+        return showExamples;
+    }
+
+    public void setShowExamples(boolean showExamples) {
+        this.showExamples = showExamples;
+    }
+
+    /** 是否有任一输出扩展开启：决定服务层追加"仅返回译文"还是结构化输出指令。 */
+    public boolean hasExtendedOutput() {
+        return showPhonetic || showExplanation || showExamples;
+    }
+
     public String normalizedBaseUrl() {
         if (baseURL == null) {
             return "";
@@ -120,11 +187,17 @@ public class TranslationSettings {
                 && Objects.equals(modelName, that.modelName)
                 && Objects.equals(targetLanguage, that.targetLanguage)
                 && Objects.equals(sourceLanguage, that.sourceLanguage)
-                && Objects.equals(hotkey, that.hotkey);
+                && Objects.equals(hotkey, that.hotkey)
+                && Objects.equals(promptPreset, that.promptPreset)
+                && Objects.equals(customPrompt, that.customPrompt)
+                && showPhonetic == that.showPhonetic
+                && showExplanation == that.showExplanation
+                && showExamples == that.showExamples;
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(baseURL, modelName, targetLanguage, sourceLanguage, hotkey);
+        return Objects.hash(baseURL, modelName, targetLanguage, sourceLanguage, hotkey,
+                promptPreset, customPrompt, showPhonetic, showExplanation, showExamples);
     }
 }

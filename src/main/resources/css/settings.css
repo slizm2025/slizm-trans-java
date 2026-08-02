@@ -1,0 +1,312 @@
+/*
+ * SlizmTrans 设置面板 — Claude Code CLI 风格
+ *
+ * 识别系统：终端深灰 · 暖白文字 · 琥珀黄强调
+ * 等宽字体承载一切；黄色只出现在"提示符与分组标题"和主按钮上，
+ * 像终端里被高亮的命令。其余保持安静的灰阶。
+ */
+
+.settings-scroll {
+    -fx-background-color: #1F2123;
+    -fx-background: #1F2123;
+    -fx-padding: 0;
+}
+
+.settings-scroll > .viewport {
+    -fx-background-color: #1F2123;
+}
+
+.root {
+    -fx-background-color: #1F2123;
+    -fx-font-family: "Cascadia Mono", "Consolas", "Microsoft YaHei UI", monospace;
+}
+
+.label {
+    -fx-text-fill: #C9CDD3;
+}
+
+.wordmark-prompt {
+    -fx-font-size: 16px;
+    -fx-font-weight: bold;
+    -fx-text-fill: #F2C14E;
+}
+
+.wordmark {
+    -fx-font-size: 16px;
+    -fx-font-weight: bold;
+    -fx-text-fill: #E8E6E1;
+}
+
+/* 命令行参数样式：标题行的 --settings */
+.wordmark-arg {
+    -fx-font-size: 13px;
+    -fx-text-fill: #6E7178;
+}
+
+/* 副标题按 CLI 注释行呈现（# 开头） */
+.wordmark-sub {
+    -fx-font-size: 11px;
+    -fx-text-fill: #8B9098;
+}
+
+/* 签名元素：分组标题即终端里的注释行/高亮命令 */
+.section-title {
+    -fx-font-size: 12px;
+    -fx-font-weight: bold;
+    -fx-text-fill: #F2C14E;
+    -fx-padding: 3 0 1 0;
+}
+
+.field-label {
+    -fx-font-size: 11px;
+    -fx-text-fill: #8B9098;
+}
+
+.hint {
+    -fx-font-size: 10px;
+    -fx-text-fill: #6E7178;
+}
+
+.status {
+    -fx-font-size: 11px;
+    -fx-text-fill: #F2C14E;
+}
+
+.mono {
+    -fx-font-family: "Cascadia Mono", "Consolas", monospace;
+    -fx-font-size: 12px;
+}
+
+/* 语言代码：机器值，但属于次要信息 */
+.code-tag {
+    -fx-font-family: "Cascadia Mono", "Consolas", monospace;
+    -fx-font-size: 10px;
+    -fx-text-fill: #6E7178;
+}
+
+.text-field,
+.password-field {
+    -fx-background-color: #26282B;
+    -fx-background-radius: 6;
+    -fx-border-color: #3A3D42;
+    -fx-border-width: 1;
+    -fx-border-radius: 6;
+    -fx-padding: 7 10 7 10;
+    -fx-text-fill: #E8E6E1;
+    -fx-prompt-text-fill: #5A5E64;
+    -fx-highlight-fill: #F2C14E;
+    -fx-highlight-text-fill: #1F2123;
+}
+
+.text-field:focused,
+.password-field:focused {
+    -fx-border-color: #F2C14E;
+}
+
+.text-field:disabled,
+.text-field:readonly {
+    -fx-background-color: #232527;
+}
+
+/* 提示词编辑区 */
+.text-area {
+    -fx-background-color: #26282B;
+    -fx-background-radius: 6;
+    -fx-border-color: #3A3D42;
+    -fx-border-width: 1;
+    -fx-border-radius: 6;
+    -fx-text-fill: #E8E6E1;
+    -fx-prompt-text-fill: #5A5E64;
+    -fx-highlight-fill: #F2C14E;
+    -fx-highlight-text-fill: #1F2123;
+    -fx-font-size: 11px;
+}
+
+.text-area:focused {
+    -fx-border-color: #F2C14E;
+}
+
+.text-area .content {
+    -fx-background-color: #26282B;
+    -fx-background-radius: 6;
+    -fx-padding: 8 10 8 10;
+}
+
+.text-area .scroll-pane,
+.text-area .scroll-pane > .viewport {
+    -fx-background-color: transparent;
+}
+
+.combo-box {
+    -fx-background-color: #26282B;
+    -fx-background-radius: 6;
+    -fx-border-color: #3A3D42;
+    -fx-border-width: 1;
+    -fx-border-radius: 6;
+    -fx-padding: 2 4 2 4;
+    -fx-cursor: hand;
+}
+
+.combo-box:focused,
+.combo-box:showing,
+.combo-box:hover {
+    -fx-border-color: #F2C14E;
+}
+
+.combo-box .list-cell {
+    -fx-background-color: transparent;
+    -fx-text-fill: #E8E6E1;
+    -fx-font-size: 12px;
+    -fx-padding: 4 4 4 6;
+}
+
+.combo-box .arrow-button {
+    -fx-background-color: transparent;
+}
+
+.combo-box .arrow {
+    -fx-background-color: #8B9098;
+}
+
+.combo-box-popup .list-view {
+    -fx-background-color: #26282B;
+    -fx-border-color: #3A3D42;
+    -fx-border-width: 1;
+    -fx-background-radius: 6;
+    -fx-border-radius: 6;
+    -fx-effect: dropshadow(three-pass-box, rgba(0,0,0,0.5), 10, 0, 0, 3);
+}
+
+.combo-box-popup .list-view .list-cell {
+    -fx-padding: 6 10 6 10;
+    -fx-background-color: transparent;
+    -fx-text-fill: #C9CDD3;
+}
+
+.combo-box-popup .list-view .list-cell:filled:hover,
+.combo-box-popup .list-view .list-cell:filled:selected {
+    -fx-background-color: #F2C14E;
+    -fx-text-fill: #1F2123;
+}
+
+/* 复选框：勾上即点亮一盏黄灯 */
+.check-box {
+    -fx-font-size: 11px;
+    -fx-text-fill: #C9CDD3;
+    -fx-cursor: hand;
+}
+
+.check-box .box {
+    -fx-background-color: #26282B;
+    -fx-background-radius: 4;
+    -fx-border-color: #3A3D42;
+    -fx-border-width: 1;
+    -fx-border-radius: 4;
+    -fx-padding: 2;
+}
+
+.check-box:hover .box {
+    -fx-border-color: #F2C14E;
+}
+
+.check-box:selected .box {
+    -fx-background-color: #F2C14E;
+    -fx-border-color: #F2C14E;
+}
+
+.check-box:selected .mark {
+    -fx-background-color: #1F2123;
+}
+
+.button {
+    -fx-background-color: #26282B;
+    -fx-background-radius: 6;
+    -fx-border-color: #3A3D42;
+    -fx-border-width: 1;
+    -fx-border-radius: 6;
+    -fx-text-fill: #C9CDD3;
+    -fx-font-size: 12px;
+    -fx-padding: 6 14 6 14;
+    -fx-cursor: hand;
+}
+
+.button:hover,
+.button:focused {
+    -fx-border-color: #F2C14E;
+    -fx-text-fill: #E8E6E1;
+}
+
+.button:disabled {
+    -fx-opacity: 0.45;
+}
+
+.button.primary {
+    -fx-background-color: #F2C14E;
+    -fx-border-color: #F2C14E;
+    -fx-text-fill: #1F2123;
+    -fx-font-weight: bold;
+}
+
+.button.primary:hover {
+    -fx-background-color: #FFD36B;
+    -fx-border-color: #FFD36B;
+    -fx-text-fill: #1F2123;
+}
+
+.separator .line {
+    -fx-border-color: #33363A;
+    -fx-border-width: 1 0 0 0;
+}
+
+/* 设置页与文本域的滚动条：终端风细轨道 */
+.scroll-bar:vertical {
+    -fx-background-color: transparent;
+    -fx-pref-width: 8;
+}
+
+.scroll-bar:vertical .track {
+    -fx-background-color: transparent;
+}
+
+.scroll-bar:vertical .thumb {
+    -fx-background-color: #43474D;
+    -fx-background-radius: 4;
+}
+
+.scroll-bar:vertical .thumb:hover {
+    -fx-background-color: #F2C14E;
+}
+
+.scroll-bar .increment-button,
+.scroll-bar .decrement-button,
+.scroll-bar .increment-arrow,
+.scroll-bar .decrement-arrow {
+    -fx-background-color: transparent;
+    -fx-padding: 0;
+    -fx-shape: " ";
+}
+
+/* Tooltip 保持同一套终端观感 */
+.tooltip {
+    -fx-background-color: #26282B;
+    -fx-text-fill: #C9CDD3;
+    -fx-font-size: 10px;
+    -fx-background-radius: 4;
+    -fx-border-color: #3A3D42;
+    -fx-border-radius: 4;
+}
+
+/* 错误/警告对话框：与主界面同一套深色（样式表由代码挂载到 DialogPane） */
+.dialog-pane {
+    -fx-background-color: #1F2123;
+}
+
+.dialog-pane > .content.label {
+    -fx-font-size: 12px;
+    -fx-text-fill: #C9CDD3;
+    -fx-padding: 14 8 10 8;
+}
+
+.dialog-pane > .button-bar > .container {
+    -fx-background-color: transparent;
+}

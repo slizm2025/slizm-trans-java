@@ -4,6 +4,7 @@ import com.slizm.trans.infrastructure.storage.SecretStores;
 import com.slizm.trans.model.HotkeyConfiguration;
 import com.sun.jna.platform.win32.Kernel32;
 import com.sun.jna.platform.win32.User32;
+import com.sun.jna.Pointer;
 import com.sun.jna.platform.win32.WinDef;
 import com.sun.jna.platform.win32.WinUser;
 import org.slf4j.Logger;
@@ -11,6 +12,7 @@ import org.slf4j.LoggerFactory;
 
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.LongConsumer;
 
 public class GlobalHotkeyService implements AutoCloseable {
     private static final Logger log = LoggerFactory.getLogger(GlobalHotkeyService.class);
@@ -22,10 +24,21 @@ public class GlobalHotkeyService implements AutoCloseable {
     private final AtomicReference<Thread> loopThread = new AtomicReference<>();
     private final AtomicReference<Long> threadId = new AtomicReference<>();
     private volatile Runnable callback;
+    private volatile LongConsumer windowCallback;
 
     public synchronized boolean register(HotkeyConfiguration configuration, Runnable callback) {
         unregister();
         this.callback = callback;
+        return registerInternal(configuration);
+    }
+
+    public synchronized boolean register(HotkeyConfiguration configuration, LongConsumer windowCallback) {
+        unregister();
+        this.windowCallback = windowCallback;
+        return registerInternal(configuration);
+    }
+
+    private boolean registerInternal(HotkeyConfiguration configuration) {
 
         if (!SecretStores.isWindows()) {
             log.info("当前平台不支持全局热键注册: {}", System.getProperty("os.name"));
@@ -41,7 +54,7 @@ public class GlobalHotkeyService implements AutoCloseable {
 
         Thread thread = new Thread(() -> {
             try {
-                threadId.set(Kernel32.INSTANCE.GetCurrentThreadId().longValue());
+                threadId.set((long) Kernel32.INSTANCE.GetCurrentThreadId());
                 boolean ok = User32.INSTANCE.RegisterHotKey(
                         null,
                         HOTKEY_ID,
@@ -68,13 +81,18 @@ public class GlobalHotkeyService implements AutoCloseable {
                         break;
                     }
                     if (msg.message == WM_HOTKEY && msg.wParam != null && msg.wParam.intValue() == HOTKEY_ID) {
+                        LongConsumer windowAction = this.windowCallback;
                         Runnable action = this.callback;
-                        if (action != null) {
-                            try {
+                        try {
+                            if (windowAction != null) {
+                                WinDef.HWND foreground = User32.INSTANCE.GetForegroundWindow();
+                                Pointer pointer = foreground == null ? null : foreground.getPointer();
+                                windowAction.accept(pointer == null ? 0L : Pointer.nativeValue(pointer));
+                            } else if (action != null) {
                                 action.run();
-                            } catch (Exception e) {
-                                log.warn("热键回调失败: {}", e.toString());
                             }
+                        } catch (Exception e) {
+                            log.warn("热键回调失败: {}", e.toString());
                         }
                     } else if (msg.message == WM_QUIT) {
                         break;
@@ -130,10 +148,11 @@ public class GlobalHotkeyService implements AutoCloseable {
     public synchronized void unregister() {
         running.set(false);
         callback = null;
+        windowCallback = null;
         Long id = threadId.get();
         if (id != null) {
             try {
-                User32.INSTANCE.PostThreadMessage(new WinDef.DWORD(id), WM_QUIT, new WinDef.WPARAM(0), new WinDef.LPARAM(0));
+                User32.INSTANCE.PostThreadMessage(id.intValue(), WM_QUIT, new WinDef.WPARAM(0), new WinDef.LPARAM(0));
             } catch (Exception e) {
                 log.debug("发送退出消息失败: {}", e.toString());
             }

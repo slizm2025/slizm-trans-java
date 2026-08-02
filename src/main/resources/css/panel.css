@@ -1,0 +1,242 @@
+/*
+ * SlizmTrans 翻译悬浮面板 — Claude Code CLI 风格
+ *
+ * 识别系统：终端深灰 · 暖白文字 · 琥珀黄强调
+ * 等宽字体承载一切，黄色只给"正在发生的事"：提示符、流式光标、译文标题、主按钮。
+ */
+
+.panel-card {
+    -fx-background-color: #1F2123;
+    -fx-background-radius: 10;
+    -fx-border-color: #3A3D42;
+    -fx-border-width: 1;
+    -fx-border-radius: 10;
+    -fx-effect: dropshadow(three-pass-box, rgba(0,0,0,0.55), 14, 0, 0, 4);
+    -fx-font-family: "Cascadia Mono", "Consolas", "Microsoft YaHei UI", monospace;
+}
+
+/* 顶栏 */
+.prompt-mark {
+    -fx-font-size: 13px;
+    -fx-font-weight: bold;
+    -fx-text-fill: #F2C14E;
+}
+
+.app-name {
+    -fx-font-size: 11px;
+    -fx-text-fill: #8B9098;
+}
+
+/* 翻译模式徽标：Aa=日常，</>=开发，✎=自定义 */
+.mode-badge {
+    -fx-font-size: 9px;
+    -fx-font-weight: bold;
+    -fx-text-fill: #F2C14E;
+    -fx-background-color: #26282B;
+    -fx-background-radius: 4;
+    -fx-border-color: #3A3D42;
+    -fx-border-radius: 4;
+    -fx-padding: 0 6 1 6;
+}
+
+.pin-button {
+    -fx-font-size: 10px;
+    -fx-background-color: transparent;
+    -fx-background-radius: 4;
+    -fx-text-fill: #8B9098;
+    -fx-border-color: #3A3D42;
+    -fx-border-radius: 4;
+    -fx-padding: 1 8 1 8;
+    -fx-cursor: hand;
+}
+
+.pin-button:hover {
+    -fx-border-color: #F2C14E;
+    -fx-text-fill: #E8E6E1;
+}
+
+.pin-button:selected {
+    -fx-background-color: #F2C14E;
+    -fx-border-color: #F2C14E;
+    -fx-text-fill: #1F2123;
+}
+
+.close-button {
+    -fx-font-size: 11px;
+    -fx-background-color: transparent;
+    -fx-text-fill: #8B9098;
+    -fx-padding: 1 6 1 6;
+    -fx-cursor: hand;
+}
+
+.close-button:hover {
+    -fx-text-fill: #E8E6E1;
+}
+
+/* 栏目标题 */
+.section-label {
+    -fx-font-size: 10px;
+    -fx-font-weight: bold;
+    -fx-text-fill: #6E7178;
+}
+
+.section-label-accent {
+    -fx-text-fill: #F2C14E;
+}
+
+.streaming-badge {
+    -fx-font-size: 10px;
+    -fx-text-fill: #F2C14E;
+}
+
+/* 正文 */
+.original-text {
+    -fx-font-size: 11px;
+    -fx-text-fill: #9BA0A8;
+    -fx-line-spacing: 2;
+}
+
+.translated-text {
+    -fx-font-size: 13px;
+    -fx-text-fill: #E8E6E1;
+    -fx-line-spacing: 3;
+}
+
+/* 滚动区：viewport 透明，滚动条做成终端里的细轨道 */
+.panel-scroll {
+    -fx-background-color: transparent;
+    -fx-background: transparent;
+    -fx-padding: 0;
+}
+
+.panel-scroll > .viewport {
+    -fx-background-color: transparent;
+}
+
+.panel-scroll .scroll-bar:vertical {
+    -fx-background-color: transparent;
+    -fx-pref-width: 7;
+    -fx-padding: 0 0 0 2;
+}
+
+.panel-scroll .scroll-bar:vertical .track {
+    -fx-background-color: transparent;
+}
+
+.panel-scroll .scroll-bar:vertical .thumb {
+    -fx-background-color: #43474D;
+    -fx-background-radius: 4;
+}
+
+.panel-scroll .scroll-bar:vertical .thumb:hover {
+    -fx-background-color: #F2C14E;
+}
+
+.panel-scroll .scroll-bar .increment-button,
+.panel-scroll .scroll-bar .decrement-button,
+.panel-scroll .scroll-bar .increment-arrow,
+.panel-scroll .scroll-bar .decrement-arrow {
+    -fx-background-color: transparent;
+    -fx-padding: 0;
+    -fx-shape: " ";
+}
+
+/* 语言快切 */
+.lang-combo {
+    -fx-background-color: #26282B;
+    -fx-background-radius: 5;
+    -fx-border-color: #3A3D42;
+    -fx-border-radius: 5;
+    -fx-padding: 0;
+    -fx-cursor: hand;
+}
+
+.lang-combo:hover,
+.lang-combo:showing {
+    -fx-border-color: #F2C14E;
+}
+
+.lang-combo .list-cell {
+    -fx-background-color: transparent;
+    -fx-text-fill: #C9CDD3;
+    -fx-font-size: 10px;
+    -fx-padding: 2 2 2 7;
+}
+
+.lang-combo .arrow-button {
+    -fx-background-color: transparent;
+    -fx-padding: 0 5 0 0;
+}
+
+.lang-combo .arrow {
+    -fx-background-color: #8B9098;
+    -fx-scale-x: 0.8;
+    -fx-scale-y: 0.8;
+}
+
+.combo-box-popup .list-view {
+    -fx-background-color: #26282B;
+    -fx-border-color: #3A3D42;
+    -fx-border-width: 1;
+    -fx-background-radius: 6;
+    -fx-border-radius: 6;
+    -fx-effect: dropshadow(three-pass-box, rgba(0,0,0,0.5), 10, 0, 0, 3);
+}
+
+.combo-box-popup .list-view .list-cell {
+    -fx-background-color: transparent;
+    -fx-text-fill: #C9CDD3;
+    -fx-font-size: 11px;
+    -fx-padding: 5 10 5 10;
+}
+
+.combo-box-popup .list-view .list-cell:filled:hover,
+.combo-box-popup .list-view .list-cell:filled:selected {
+    -fx-background-color: #F2C14E;
+    -fx-text-fill: #1F2123;
+}
+
+.swap-button {
+    -fx-font-size: 12px;
+    -fx-background-color: transparent;
+    -fx-background-radius: 5;
+    -fx-text-fill: #F2C14E;
+    -fx-border-color: #3A3D42;
+    -fx-border-radius: 5;
+    -fx-padding: 1 7 1 7;
+    -fx-cursor: hand;
+}
+
+.swap-button:hover {
+    -fx-background-color: #F2C14E;
+    -fx-text-fill: #1F2123;
+    -fx-border-color: #F2C14E;
+}
+
+/* 复制按钮：面板上唯一的主操作 */
+.copy-button {
+    -fx-font-size: 11px;
+    -fx-background-color: #F2C14E;
+    -fx-background-radius: 5;
+    -fx-text-fill: #1F2123;
+    -fx-border-color: #F2C14E;
+    -fx-border-radius: 5;
+    -fx-padding: 3 12 3 12;
+    -fx-cursor: hand;
+}
+
+.copy-button:hover {
+    -fx-background-color: #FFD36B;
+    -fx-border-color: #FFD36B;
+}
+
+/* Tooltip 也保持终端风 */
+.tooltip {
+    -fx-background-color: #26282B;
+    -fx-text-fill: #C9CDD3;
+    -fx-font-size: 10px;
+    -fx-font-family: "Cascadia Mono", "Consolas", "Microsoft YaHei UI", monospace;
+    -fx-background-radius: 4;
+    -fx-border-color: #3A3D42;
+    -fx-border-radius: 4;
+}

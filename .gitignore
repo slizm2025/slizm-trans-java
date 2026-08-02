@@ -1,0 +1,27 @@
+# Maven 构建输出
+target/
+
+# jpackage 打包输出（scripts/package-windows.ps1 生成，含 MSI 与 app-image）
+dist/
+dist-*/
+
+# 打包过程日志
+.build-logs/
+
+# .NET UIA 侧车构建输出（dotnet publish 重新生成）
+native/UiaSelection/bin/
+native/UiaSelection/obj/
+native/UiaSelection/publish/
+
+# AI 工具会话文件
+.zcode/
+.claude/
+
+# IDE
+.idea/
+.vscode/
+*.iml
+
+# 操作系统杂项
+Thumbs.db
+.DS_Store

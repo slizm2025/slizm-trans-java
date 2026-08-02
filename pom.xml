@@ -22,7 +22,7 @@
         <slf4j.version>2.0.13</slf4j.version>
         <logback.version>1.5.12</logback.version>
         <junit.version>5.11.3</junit.version>
-        <main.class>com.slizm.trans.desktop.App</main.class>
+        <main.class>com.slizm.trans.desktop.Main</main.class>
     </properties>
 
     <dependencies>
@@ -109,6 +109,25 @@
                         </manifest>
                     </archive>
                 </configuration>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-dependency-plugin</artifactId>
+                <version>3.6.1</version>
+                <executions>
+                    <execution>
+                        <id>copy-runtime-dependencies</id>
+                        <phase>package</phase>
+                        <goals>
+                            <goal>copy-dependencies</goal>
+                        </goals>
+                        <configuration>
+                            <outputDirectory>${project.build.directory}/lib</outputDirectory>
+                            <includeScope>runtime</includeScope>
+                            <overWriteIfNewer>true</overWriteIfNewer>
+                        </configuration>
+                    </execution>
+                </executions>
             </plugin>
             <plugin>
                 <groupId>org.openjfx</groupId>

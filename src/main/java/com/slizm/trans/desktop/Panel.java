@@ -1,5 +1,7 @@
 package com.slizm.trans.desktop;
 
+import com.slizm.trans.infrastructure.windows.WindowsMouseClickObserver;
+import com.slizm.trans.infrastructure.windows.WindowsPopupWindow;
 import com.slizm.trans.model.LanguageOption;
 import com.slizm.trans.model.LanguageOptions;
 import com.slizm.trans.model.PromptPresets;
@@ -11,17 +13,19 @@ import javafx.application.Platform;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.geometry.Rectangle2D;
+import javafx.scene.Node;
 import javafx.scene.Scene;
 import javafx.scene.control.Button;
 import javafx.scene.control.ComboBox;
 import javafx.scene.control.Label;
 import javafx.scene.control.ListCell;
 import javafx.scene.control.ScrollPane;
-import javafx.scene.control.ToggleButton;
 import javafx.scene.control.Tooltip;
 import javafx.scene.input.Clipboard;
 import javafx.scene.input.ClipboardContent;
 import javafx.scene.input.KeyCode;
+import javafx.scene.input.MouseButton;
+import javafx.scene.input.MouseEvent;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.Region;
@@ -31,6 +35,7 @@ import javafx.scene.paint.Color;
 import javafx.stage.Screen;
 import javafx.stage.Stage;
 import javafx.stage.StageStyle;
+import javafx.stage.Window;
 import javafx.util.Duration;
 
 import java.awt.MouseInfo;
@@ -59,6 +64,9 @@ public final class Panel {
     private static LanguageBridge languageBridge;
 
     private static Stage panelStage;
+    private static Stage popupOwnerStage;
+    private static Window ownerWindow;
+    private static Node panelCard;
     private static Label originalLabel;
     private static Label translatedLabel;
     private static Label translatedTitle;
@@ -69,15 +77,21 @@ public final class Panel {
     private static ScrollPane originalScroll;
     private static ScrollPane translatedScroll;
     private static Button copyButton;
-    private static ToggleButton pinButton;
     private static ComboBox<LanguageOption> sourceCombo;
     private static ComboBox<LanguageOption> targetCombo;
-    private static PauseTransition hideTransition;
     private static PauseTransition copyFeedbackTransition;
     private static String currentTranslated = "";
     private static String currentOriginal = "";
-    private static int lastHideSeconds = 8;
     private static boolean updatingLanguageCombos;
+    private static boolean desktopClickObservationEnabled = true;
+    /** Focus fallback must not dismiss a popup before its first focus transition. */
+    private static boolean panelHasBeenFocused;
+
+    // ── 面板拖动状态 ────────────────────────────────────────────────
+    private static boolean dragging;
+    private static boolean manuallyPositioned;
+    private static double dragOffsetX;
+    private static double dragOffsetY;
 
     // ── 流式播放状态 ────────────────────────────────────────────────
     private static boolean streaming;
@@ -92,6 +106,7 @@ public final class Panel {
     /** 流式过程中面板向上生长：记住底边位置，高度变化时保持底边不动。 */
     private static double anchorBottom = -1;
     private static Rectangle2D screenBounds;
+    private static final WindowsMouseClickObserver outsideClickObserver = new WindowsMouseClickObserver();
 
     private static final int PANEL_WIDTH = 440;
     // 面板整体可用的最大高度（不跨过屏幕可视区）
@@ -105,6 +120,7 @@ public final class Panel {
     private static final int SHADOW_MARGIN = 12;
     /** 打字机节拍（毫秒）：每拍至少放出 1 个字符，积压越多放得越快。 */
     private static final int TYPEWRITER_TICK_MS = 16;
+    private static final String PANEL_WINDOW_TITLE = "SlizmTrans Translation Popup";
 
     private Panel() {
     }
@@ -113,12 +129,32 @@ public final class Panel {
         languageBridge = bridge;
     }
 
-    /** 显示翻译结果或提示消息（即时、非流式），自动隐藏时长按译文长度动态计算。 */
+    /** 设置窗口在面板 HWND 创建前成为 owner，确保面板从首次显示起就是辅助窗口。 */
+    public static void setOwnerWindow(Window owner) {
+        runOnFx(() -> {
+            ownerWindow = owner;
+            if (panelStage != null && !panelStage.isShowing() && panelStage.getOwner() == null && owner != null) {
+                panelStage.initOwner(owner);
+            }
+        });
+    }
+
+    /** 应用退出时关闭面板，确保动画和窗口资源不残留。 */
+    public static void dispose() {
+        runOnFx(() -> {
+            hidePanel();
+            if (popupOwnerStage != null) {
+                popupOwnerStage.hide();
+            }
+        });
+    }
+
+    /** 显示翻译结果或提示消息。面板保持显示，直到用户手动关闭或点击外部。 */
     public static void show(String originalText, String translatedText) {
         String translated = translatedText == null ? "" : translatedText;
         runOnFx(() -> {
             stopStreamingPlayback();
-            showInternal(originalText, translated, hideSecondsFor(translated));
+            showInternal(originalText, translated);
         });
     }
 
@@ -142,9 +178,6 @@ public final class Panel {
             translatedLabel.setText("▌");
             layoutForContent(currentOriginal, "");
             presentStage();
-            // 流式结果最终会覆盖；这里只留一个兜底时长，防止上游悄悄挂掉后面板赖着不走。
-            lastHideSeconds = 20;
-            armHideTimer(90);
             resetCopyButton();
             typewriter.play();
         });
@@ -186,7 +219,7 @@ public final class Panel {
         });
     }
 
-    private static void showInternal(String originalText, String translatedText, int hideSeconds) {
+    private static void showInternal(String originalText, String translatedText) {
         ensureStage();
         currentTranslated = translatedText;
         currentOriginal = originalText == null ? "" : originalText;
@@ -195,9 +228,6 @@ public final class Panel {
         translatedLabel.setText(translatedText);
         layoutForContent(currentOriginal, translatedText);
         presentStage();
-
-        lastHideSeconds = hideSeconds;
-        armHideTimer(hideSeconds);
         resetCopyButton();
 
         // 弹窗显示后，把译文滚动到顶部，确保优先看到结果而非原文末尾。
@@ -248,6 +278,14 @@ public final class Panel {
     private static void presentStage() {
         Point mouse = MouseInfo.getPointerInfo() == null ? null : MouseInfo.getPointerInfo().getLocation();
 
+        // 已由用户拖动过的面板只更新尺寸，不因后续重译跳回鼠标位置。
+        if (panelStage.isShowing() && manuallyPositioned) {
+            panelStage.sizeToScene();
+            clampStageToScreen();
+            panelStage.toFront();
+            return;
+        }
+
         // 鼠标正悬停在已显示的面板上（典型场景：点了语言快切触发重译）：
         // 原地更新、底边保持不动，避免面板跳到鼠标处闪动。
         boolean mouseOverPanel = panelStage.isShowing() && anchorBottom > 0 && screenBounds != null
@@ -262,8 +300,10 @@ public final class Panel {
             return;
         }
 
+        panelHasBeenFocused = false;
         panelStage.setOpacity(0);
         panelStage.show();
+        panelStage.requestFocus();
         panelStage.sizeToScene();
 
         Screen screen = mouse == null
@@ -281,40 +321,44 @@ public final class Panel {
         // 默认让弹窗上边缘略高于鼠标，长内容时整体往上展开，避免挡住光标。
         double y = mouse == null ? screenBounds.getMinY() + 20 : mouse.getY() - stageHeight - 8;
 
-        x = Math.max(screenBounds.getMinX() + 8, Math.min(x, screenBounds.getMaxX() - stageWidth - 8));
-        y = Math.max(screenBounds.getMinY() + 8, Math.min(y, screenBounds.getMaxY() - stageHeight - 8));
+        x = clamp(x, screenBounds.getMinX() + 8, screenBounds.getMaxX() - stageWidth - 8);
+        y = clamp(y, screenBounds.getMinY() + 8, screenBounds.getMaxY() - stageHeight - 8);
         panelStage.setX(x);
         panelStage.setY(y);
         anchorBottom = y + stageHeight;
+        if (desktopClickObservationEnabled) {
+            outsideClickObserver.start(Panel::handleDesktopPrimaryClick);
+        }
         panelStage.setOpacity(1);
         panelStage.toFront();
     }
 
-    /** 按内容长度估算阅读时间：基础 6 秒，每 12 个字符加 1 秒，上限 30 秒。 */
-    private static int hideSecondsFor(String translated) {
-        return Math.min(30, Math.max(6, 4 + translated.length() / 12));
-    }
-
-    private static void armHideTimer(int seconds) {
-        if (hideTransition != null) {
-            hideTransition.stop();
-        }
-        if (pinButton != null && pinButton.isSelected()) {
+    private static void clampStageToScreen() {
+        if (screenBounds == null || panelStage == null) {
             return;
         }
-        hideTransition = new PauseTransition(Duration.seconds(seconds));
-        hideTransition.setOnFinished(e -> hidePanel());
-        hideTransition.play();
+        panelStage.setX(clamp(panelStage.getX(), screenBounds.getMinX() + 8,
+                screenBounds.getMaxX() - panelStage.getWidth() - 8));
+        panelStage.setY(clamp(panelStage.getY(), screenBounds.getMinY() + 8,
+                screenBounds.getMaxY() - panelStage.getHeight() - 8));
+    }
+
+    static double clamp(double value, double min, double max) {
+        return Math.max(min, Math.min(value, Math.max(min, max)));
+    }
+
+    static double draggedPosition(double pointer, double offset, double min, double max) {
+        return clamp(pointer - offset, min, max);
     }
 
     private static void hidePanel() {
         stopStreamingPlayback();
-        if (hideTransition != null) {
-            hideTransition.stop();
-        }
-        if (pinButton != null) {
-            pinButton.setSelected(false);
-        }
+        outsideClickObserver.stop();
+        dragging = false;
+        manuallyPositioned = false;
+        anchorBottom = -1;
+        resetCopyButton();
+        panelHasBeenFocused = false;
         if (panelStage != null) {
             panelStage.hide();
         }
@@ -374,8 +418,6 @@ public final class Panel {
         translatedLabel.setText(finalText);
         layoutForContent(currentOriginal, finalText);
         panelStage.sizeToScene();
-        lastHideSeconds = hideSecondsFor(finalText);
-        armHideTimer(lastHideSeconds);
     }
 
     private static void stopStreamingPlayback() {
@@ -446,6 +488,142 @@ public final class Panel {
         return Math.max(1, total);
     }
 
+    private static boolean isInternalPopupShowing() {
+        if ((sourceCombo != null && sourceCombo.isShowing())
+                || (targetCombo != null && targetCombo.isShowing())) {
+            return true;
+        }
+        for (Window window : Window.getWindows()) {
+            if (window instanceof javafx.stage.PopupWindow popup
+                    && popup.isShowing() && popup.getOwnerWindow() == panelStage) {
+                return true;
+            }
+            if (window instanceof Stage stage
+                    && stage.isShowing() && stage.getOwner() == panelStage) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The low-level hook reports physical screen coordinates. Only the opaque card
+     * and popup windows count as inside; the transparent shadow margin remains a
+     * dismiss target just like the JavaFX wrapper handler.
+     */
+    private static boolean isPointInsidePanelOrPopup(double screenX, double screenY) {
+        // The native hook reports physical pixels. Prefer the panel HWND bounds,
+        // which are measured in the same coordinate space on scaled displays.
+        if (WindowsPopupWindow.containsPoint(PANEL_WINDOW_TITLE,
+                (int) Math.round(screenX), (int) Math.round(screenY))) {
+            return true;
+        }
+        if (panelCard != null && panelCard.isVisible()) {
+            javafx.geometry.Bounds bounds = panelCard.localToScreen(panelCard.getBoundsInLocal());
+            if (bounds != null && bounds.contains(screenX, screenY)) {
+                return true;
+            }
+        }
+        for (Window window : Window.getWindows()) {
+            if (!window.isShowing()) {
+                continue;
+            }
+            boolean ownedByPanel = false;
+            if (window instanceof javafx.stage.PopupWindow popup) {
+                ownedByPanel = popup.getOwnerWindow() == panelStage;
+            } else if (window instanceof Stage stage) {
+                ownedByPanel = stage.getOwner() == panelStage;
+            }
+            if (ownedByPanel && new javafx.geometry.Rectangle2D(
+                    window.getX(), window.getY(), window.getWidth(), window.getHeight())
+                    .contains(screenX, screenY)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void handleDesktopPrimaryClick(int screenX, int screenY) {
+        runOnFx(() -> {
+            if (panelStage == null || !panelStage.isShowing()) {
+                return;
+            }
+            if (!isPointInsidePanelOrPopup(screenX, screenY)) {
+                hidePanel();
+            }
+        });
+    }
+
+    static void setDesktopClickObservationEnabled(boolean enabled) {
+        desktopClickObservationEnabled = enabled;
+        if (!enabled) {
+            outsideClickObserver.stop();
+        }
+    }
+
+    static void simulateDesktopPrimaryClick(double screenX, double screenY) {
+        handleDesktopPrimaryClick((int) Math.round(screenX), (int) Math.round(screenY));
+    }
+
+    private static void installDragHandlers(Node card, Node... interactiveNodes) {
+        card.addEventFilter(MouseEvent.MOUSE_PRESSED, event -> {
+            if (event.getButton() != MouseButton.PRIMARY
+                    || isInteractiveTarget(event.getTarget(), interactiveNodes)) {
+                return;
+            }
+            dragging = true;
+            dragOffsetX = event.getScreenX() - panelStage.getX();
+            dragOffsetY = event.getScreenY() - panelStage.getY();
+            manuallyPositioned = true;
+            event.consume();
+        });
+        card.addEventFilter(MouseEvent.MOUSE_DRAGGED, event -> {
+            if (!dragging || !event.isPrimaryButtonDown()) {
+                return;
+            }
+            double x = event.getScreenX() - dragOffsetX;
+            double y = event.getScreenY() - dragOffsetY;
+            updateScreenBounds(event.getScreenX(), event.getScreenY());
+            panelStage.setX(clamp(x, screenBounds.getMinX() + 8,
+                    screenBounds.getMaxX() - panelStage.getWidth() - 8));
+            panelStage.setY(clamp(y, screenBounds.getMinY() + 8,
+                    screenBounds.getMaxY() - panelStage.getHeight() - 8));
+            anchorBottom = panelStage.getY() + panelStage.getHeight();
+            event.consume();
+        });
+        card.addEventFilter(MouseEvent.MOUSE_RELEASED, event -> finishDragging(event));
+    }
+
+    private static void finishDragging(MouseEvent event) {
+        if (dragging && event.getButton() == MouseButton.PRIMARY) {
+            dragging = false;
+            anchorBottom = panelStage.getY() + panelStage.getHeight();
+            event.consume();
+        }
+    }
+
+    static boolean isInteractiveTarget(Object target, Node... interactiveNodes) {
+        if (!(target instanceof Node node)) {
+            return false;
+        }
+        for (Node current = node; current != null; current = current.getParent()) {
+            for (Node interactive : interactiveNodes) {
+                if (current == interactive) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static void updateScreenBounds(double screenX, double screenY) {
+        screenBounds = Screen.getScreensForRectangle(screenX, screenY, 1, 1)
+                .stream()
+                .findFirst()
+                .orElse(Screen.getPrimary())
+                .getVisualBounds();
+    }
+
     // ── 组件构建 ────────────────────────────────────────────────────
 
     private static void ensureStage() {
@@ -453,18 +631,21 @@ public final class Panel {
             return;
         }
 
+        // Create a hidden utility owner first. Its native HWND exists before the
+        // translation Stage is shown, so Windows can classify the popup as owned
+        // from its first visible frame rather than after Shell registration.
+        Window popupOwner = ensurePopupOwner();
         panelStage = new Stage(StageStyle.TRANSPARENT);
-        panelStage.setAlwaysOnTop(true);
-        panelStage.setResizable(false);
-        panelStage.setTitle("SlizmTrans");
-        for (int size : new int[]{16, 24, 32, 48}) {
-            java.net.URL url = Panel.class.getResource("/icons/app-" + size + ".png");
-            if (url != null) {
-                panelStage.getIcons().add(new javafx.scene.image.Image(url.toExternalForm()));
-            }
+        if (popupOwner != null) {
+            panelStage.initOwner(popupOwner);
         }
 
-        // 顶栏：❯ SlizmTrans [模式徽标] + 固定 + 关闭
+        panelStage.setAlwaysOnTop(true);
+        panelStage.setResizable(false);
+        panelStage.setTitle(PANEL_WINDOW_TITLE);
+        // 面板不设置 Stage 图标，图标只属于设置主窗口和系统托盘。
+
+        // 顶栏：❯ SlizmTrans [模式徽标] + 关闭
         Label promptMark = new Label("❯");
         promptMark.getStyleClass().add("prompt-mark");
         Label appTitle = new Label("SlizmTrans");
@@ -475,23 +656,11 @@ public final class Panel {
         Tooltip.install(modeBadge, modeBadgeTip);
         Region spacer = new Region();
         HBox.setHgrow(spacer, Priority.ALWAYS);
-        pinButton = new ToggleButton("固定");
-        pinButton.setFocusTraversable(false);
-        pinButton.getStyleClass().add("pin-button");
-        pinButton.selectedProperty().addListener((obs, was, selected) -> {
-            if (selected) {
-                if (hideTransition != null) {
-                    hideTransition.stop();
-                }
-            } else {
-                armHideTimer(lastHideSeconds);
-            }
-        });
         Button closeButton = new Button("✕");
         closeButton.setFocusTraversable(false);
         closeButton.getStyleClass().add("close-button");
         closeButton.setOnAction(e -> hidePanel());
-        HBox header = new HBox(6, promptMark, appTitle, modeBadge, spacer, pinButton, closeButton);
+        HBox header = new HBox(6, promptMark, appTitle, modeBadge, spacer, closeButton);
         header.setAlignment(Pos.CENTER_LEFT);
 
         Label originalTitle = new Label("原文");
@@ -547,27 +716,28 @@ public final class Panel {
         card.setPadding(new Insets(12, 14, 12, 14));
         card.getStyleClass().add("panel-card");
         card.setMaxWidth(PANEL_WIDTH);
-
-        // 鼠标停在弹窗上时暂停自动隐藏，移出后重新计时。
-        card.setOnMouseEntered(e -> {
-            if (hideTransition != null) {
-                hideTransition.pause();
-            }
-        });
-        card.setOnMouseExited(e -> {
-            if (hideTransition != null && !pinButton.isSelected()) {
-                hideTransition.playFromStart();
-            }
-        });
+        panelCard = card;
 
         // 外层留出透明边距，让圆角卡片的阴影完整显示。
         StackPane wrapper = new StackPane(card);
         wrapper.setPadding(new Insets(SHADOW_MARGIN));
         wrapper.setStyle("-fx-background-color: transparent;");
+        // Stage 的透明阴影边距也属于面板外部，点击这里直接关闭。
+        wrapper.addEventHandler(MouseEvent.MOUSE_PRESSED, event -> {
+            if (event.getButton() == MouseButton.PRIMARY && event.getTarget() == wrapper) {
+                hidePanel();
+                event.consume();
+            }
+        });
+
+        installDragHandlers(card, closeButton, copyButton, sourceCombo, targetCombo,
+                swapButton, originalScroll, translatedScroll);
 
         Scene scene = new Scene(wrapper);
         scene.setFill(Color.TRANSPARENT);
         scene.getStylesheets().add(Panel.class.getResource("/css/panel.css").toExternalForm());
+        // 释放事件可能发生在卡片外，场景级监听确保拖动状态总能收敛。
+        scene.addEventFilter(MouseEvent.MOUSE_RELEASED, Panel::finishDragging);
         scene.setOnKeyPressed(e -> {
             if (e.getCode() == KeyCode.ESCAPE) {
                 hidePanel();
@@ -577,14 +747,59 @@ public final class Panel {
 
         // 流式生长时保持底边不动：高度一变就按锚点回推 Y。
         panelStage.heightProperty().addListener((obs, oldH, newH) -> {
-            if (streaming && anchorBottom > 0 && screenBounds != null) {
+            if (streaming && !manuallyPositioned && anchorBottom > 0 && screenBounds != null) {
                 double y = Math.max(screenBounds.getMinY() + 8, anchorBottom - newH.doubleValue());
                 panelStage.setY(y);
             }
         });
 
+        // Stage 失焦表示用户点击了面板外部；ComboBox 的下拉弹层属于面板内部交互。
+        panelStage.focusedProperty().addListener((obs, wasFocused, focused) -> {
+            if (focused) {
+                panelHasBeenFocused = true;
+                return;
+            }
+            if (panelHasBeenFocused && panelStage.isShowing()) {
+                Platform.runLater(() -> {
+                    // Native desktop clicks are authoritative on Windows. Focus is only
+                    // the fallback when the native observer could not be installed.
+                    if (desktopClickObservationEnabled && !outsideClickObserver.isRunning()
+                            && !panelStage.isFocused() && !isInternalPopupShowing()) {
+                        hidePanel();
+                    }
+                });
+            }
+        });
+
         typewriter = new Timeline(new KeyFrame(Duration.millis(TYPEWRITER_TICK_MS), e -> typewriterTick()));
         typewriter.setCycleCount(Animation.INDEFINITE);
+    }
+
+    private static Window ensurePopupOwner() {
+        if (!isWindowsPlatform()) {
+            return ownerWindow;
+        }
+        if (popupOwnerStage != null) {
+            return popupOwnerStage;
+        }
+        try {
+            popupOwnerStage = new Stage(StageStyle.UTILITY);
+            popupOwnerStage.setTitle("SlizmTrans Popup Owner");
+            popupOwnerStage.setResizable(false);
+            popupOwnerStage.setOpacity(0);
+            popupOwnerStage.setScene(new Scene(new StackPane(), 1, 1));
+            popupOwnerStage.setX(-10000);
+            popupOwnerStage.setY(-10000);
+            popupOwnerStage.show();
+            return popupOwnerStage;
+        } catch (Throwable t) {
+            popupOwnerStage = null;
+            return ownerWindow;
+        }
+    }
+
+    private static boolean isWindowsPlatform() {
+        return System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("win");
     }
 
     private static ScrollPane createScrollPane(Label content) {

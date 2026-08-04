@@ -112,8 +112,13 @@ public class UiaSelectionSidecarClient {
                     return protocolError;
                 }
 
+                String crashMessage = describeCrashExitCode(exit, stderr, stdout);
+                if (crashMessage != null) {
+                    return SelectionResult.failure(crashMessage);
+                }
+
                 String detail = !stderr.isBlank() ? stderr : stdout;
-                return SelectionResult.failure("侧车退出码 " + exit + (detail.isBlank() ? "" : ": " + detail));
+                return SelectionResult.failure("侧车退出码 " + exit + (detail.isBlank() ? "" : ": " + truncate(detail)));
             }
             if (stdout.isBlank()) {
                 return SelectionResult.failure("侧车未返回选区内容");
@@ -203,6 +208,37 @@ public class UiaSelectionSidecarClient {
             log.debug("侧车错误 JSON 解析失败: {}", e.toString());
             return null;
         }
+    }
+
+    // Recognises well-known Windows fatal exit codes that .NET cannot survive (the sidecar crashes
+    // before it can emit a JSON error). Translates these into a plain message instead of leaking the
+    // raw signed exit code (e.g. -1073741819) to the user. Returns null when the code is ordinary.
+    private static String describeCrashExitCode(int exit, String stderr, String stdout) {
+        // 0xC0000005 unsigned == -1073741819 signed; AccessViolation from native UIA providers.
+        if (exit == -1073741819) {
+            return "UIA 侧车意外崩溃（退出码 -1073741819 / 0xC0000005）。请重试或确认目标应用支持 Ctrl+C 复制";
+        }
+        // 0xC00000FD == -1073741571; stack overflow in the provider.
+        if (exit == -1073741571) {
+            return "UIA 侧车崩溃（栈溢出，退出码 " + exit + "）。请重试";
+        }
+        // 其他负退出码多为 NT 状态码，倾向视为崩溃。
+        if (exit < 0) {
+            String detail = !stderr.isBlank() ? stderr : (!stdout.isBlank() ? stdout : "");
+            return "UIA 侧车意外崩溃（退出码 " + exit + "）"
+                    + (detail.isBlank() ? "" : ": " + truncate(detail));
+        }
+        return null;
+    }
+
+    // Keeps detail lines short enough for the translucent result panel and avoids dumping very long
+    // stack traces into the user-facing message.
+    private static String truncate(String value) {
+        if (value == null) {
+            return "";
+        }
+        final int limit = 300;
+        return value.length() <= limit ? value : value.substring(0, limit) + "…";
     }
 
     private SelectionResult successFromText(String text, boolean truncated) {

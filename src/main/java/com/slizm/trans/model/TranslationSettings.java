@@ -2,7 +2,12 @@ package com.slizm.trans.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
+import java.util.Set;
 
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class TranslationSettings {
@@ -14,11 +19,17 @@ public class TranslationSettings {
             "ALT+D"
     );
 
+    /** Legacy resolved endpoint retained for old JSON files and service callers. */
     private String baseURL;
+    /** Legacy global model field kept for loading pre-profile settings files. */
     private String modelName;
+    /** Model copied into newly created API profiles; existing profiles keep their own model. */
+    private String defaultModelName;
     private String targetLanguage;
     private String sourceLanguage;
     private String hotkey;
+    private List<ApiProfile> apiProfiles = new ArrayList<>();
+    private String activeApiProfileId;
     // 提示词：内置预设 id（general/dev）或 custom；自定义正文单独保存，切回内置也不丢。
     private String promptPreset = "general";
     private String customPrompt = "";
@@ -34,9 +45,13 @@ public class TranslationSettings {
     public TranslationSettings(String baseURL, String modelName, String targetLanguage, String sourceLanguage, String hotkey) {
         this.baseURL = baseURL;
         this.modelName = modelName;
+        this.defaultModelName = modelName;
         this.targetLanguage = targetLanguage;
         this.sourceLanguage = sourceLanguage;
         this.hotkey = hotkey;
+        ApiProfile profile = new ApiProfile(ApiProfile.DEFAULT_ID, ApiProfile.DEFAULT_NAME, baseURL, modelName);
+        this.apiProfiles.add(profile);
+        this.activeApiProfileId = profile.getId();
     }
 
     public static TranslationSettings defaults() {
@@ -45,6 +60,12 @@ public class TranslationSettings {
 
     public TranslationSettings copy() {
         TranslationSettings copy = new TranslationSettings(baseURL, modelName, targetLanguage, sourceLanguage, hotkey);
+        copy.apiProfiles = new ArrayList<>();
+        for (ApiProfile profile : apiProfiles) {
+            copy.apiProfiles.add(profile.copy());
+        }
+        copy.activeApiProfileId = activeApiProfileId;
+        copy.defaultModelName = defaultModelName;
         copy.promptPreset = promptPreset;
         copy.customPrompt = customPrompt;
         copy.showPhonetic = showPhonetic;
@@ -54,14 +75,35 @@ public class TranslationSettings {
     }
 
     public void validate() {
-        requireNonBlank(baseURL, "API Base URL");
-        requireNonBlank(modelName, "Model Name");
         requireNonBlank(targetLanguage, "Target Language");
         requireNonBlank(sourceLanguage, "Source Language");
         requireNonBlank(hotkey, "Hotkey");
-        if (!baseURL.startsWith("http://") && !baseURL.startsWith("https://")) {
-            throw new IllegalArgumentException("API Base URL 必须以 http:// 或 https:// 开头");
+        if (apiProfiles == null || apiProfiles.isEmpty()) {
+            throw new IllegalArgumentException("至少需要保留一个 API 配置组");
         }
+        ensureApiProfiles();
+        requireNonBlank(defaultModelName, "新增配置默认模型");
+        Set<String> ids = new HashSet<>();
+        Set<String> names = new HashSet<>();
+        for (ApiProfile profile : apiProfiles) {
+            if (profile == null) {
+                throw new IllegalArgumentException("API 配置组不能为空");
+            }
+            profile.validate();
+            if (!ids.add(profile.getId())) {
+                throw new IllegalArgumentException("API 配置组 ID 重复");
+            }
+            String normalizedName = profile.getName().trim().toLowerCase(Locale.ROOT);
+            if (!names.add(normalizedName)) {
+                throw new IllegalArgumentException("API 配置组名称不能重复: " + profile.getName());
+            }
+        }
+        if (activeApiProfileId == null || !ids.contains(activeApiProfileId)) {
+            throw new IllegalArgumentException("当前 API 配置组不存在");
+        }
+        baseURL = activeApiProfile().getBaseURL();
+        modelName = activeApiProfile().getModelName();
+        requireNonBlank(modelName, "Model Name");
         if (!"auto".equalsIgnoreCase(sourceLanguage)
                 && sourceLanguage.equalsIgnoreCase(targetLanguage)) {
             throw new IllegalArgumentException("Source Language 和 Target Language 不能相同");
@@ -79,19 +121,37 @@ public class TranslationSettings {
     }
 
     public String getBaseURL() {
-        return baseURL;
+        ApiProfile active = activeApiProfile();
+        return active == null ? baseURL : active.getBaseURL();
     }
 
     public void setBaseURL(String baseURL) {
         this.baseURL = baseURL == null ? null : baseURL.trim();
+        ApiProfile active = activeApiProfile();
+        if (active != null) {
+            active.setBaseURL(this.baseURL);
+        }
     }
 
     public String getModelName() {
-        return modelName;
+        ApiProfile active = activeApiProfile();
+        return active == null ? modelName : active.getModelName();
     }
 
     public void setModelName(String modelName) {
         this.modelName = modelName == null ? null : modelName.trim();
+        ApiProfile active = activeApiProfile();
+        if (active != null) {
+            active.setModelName(this.modelName);
+        }
+    }
+
+    public String getDefaultModelName() {
+        return defaultModelName;
+    }
+
+    public void setDefaultModelName(String defaultModelName) {
+        this.defaultModelName = defaultModelName == null ? null : defaultModelName.trim();
     }
 
     public String getTargetLanguage() {
@@ -116,6 +176,86 @@ public class TranslationSettings {
 
     public void setHotkey(String hotkey) {
         this.hotkey = hotkey == null ? null : hotkey.trim().toUpperCase();
+    }
+
+    public List<ApiProfile> getApiProfiles() {
+        List<ApiProfile> copy = new ArrayList<>();
+        if (apiProfiles != null) {
+            for (ApiProfile profile : apiProfiles) {
+                copy.add(profile == null ? null : profile.copy());
+            }
+        }
+        return copy;
+    }
+
+    public void setApiProfiles(List<ApiProfile> apiProfiles) {
+        this.apiProfiles = new ArrayList<>();
+        if (apiProfiles != null) {
+            for (ApiProfile profile : apiProfiles) {
+                this.apiProfiles.add(profile == null ? null : profile.copy());
+            }
+        }
+    }
+
+    public String getActiveApiProfileId() {
+        return activeApiProfileId;
+    }
+
+    public void setActiveApiProfileId(String activeApiProfileId) {
+        this.activeApiProfileId = activeApiProfileId == null ? null : activeApiProfileId.trim();
+    }
+
+    public ApiProfile activeApiProfile() {
+        if (apiProfiles == null || activeApiProfileId == null) {
+            return null;
+        }
+        for (ApiProfile profile : apiProfiles) {
+            if (profile != null && activeApiProfileId.equals(profile.getId())) {
+                return profile;
+            }
+        }
+        return null;
+    }
+
+    /** Convert a legacy settings object into the first named profile. */
+    public void migrateLegacyProfile() {
+        String legacyUrl = baseURL;
+        ApiProfile profile = ApiProfile.legacyProfile(legacyUrl, modelName);
+        apiProfiles = new ArrayList<>();
+        apiProfiles.add(profile);
+        activeApiProfileId = profile.getId();
+        baseURL = profile.getBaseURL();
+        if (defaultModelName == null || defaultModelName.isBlank()) {
+            defaultModelName = profile.getModelName();
+        }
+    }
+
+    /** Ensure newly created/default settings always have one selectable profile. */
+    public void ensureApiProfiles() {
+        if (apiProfiles == null || apiProfiles.isEmpty()) {
+            ApiProfile profile = new ApiProfile(ApiProfile.DEFAULT_ID, ApiProfile.DEFAULT_NAME, baseURL,
+                    legacyModelName());
+            apiProfiles = new ArrayList<>();
+            apiProfiles.add(profile);
+            activeApiProfileId = profile.getId();
+        } else {
+            if (defaultModelName == null || defaultModelName.isBlank()) {
+                defaultModelName = legacyModelName();
+            }
+            String fallbackModel = legacyModelName();
+            for (ApiProfile profile : apiProfiles) {
+                if (profile != null && (profile.getModelName() == null || profile.getModelName().isBlank())) {
+                    profile.setModelName(fallbackModel);
+                }
+            }
+        }
+        if (activeApiProfile() == null) {
+            activeApiProfileId = apiProfiles.get(0).getId();
+        }
+    }
+
+    private String legacyModelName() {
+        return modelName == null || modelName.isBlank() ? ApiProfile.DEFAULT_MODEL_NAME : modelName.trim();
     }
 
     public String getPromptPreset() {
@@ -165,6 +305,10 @@ public class TranslationSettings {
     }
 
     public String normalizedBaseUrl() {
+        ApiProfile active = activeApiProfile();
+        if (active != null) {
+            return active.normalizedBaseUrl();
+        }
         if (baseURL == null) {
             return "";
         }
@@ -185,9 +329,12 @@ public class TranslationSettings {
         }
         return Objects.equals(baseURL, that.baseURL)
                 && Objects.equals(modelName, that.modelName)
+                && Objects.equals(defaultModelName, that.defaultModelName)
                 && Objects.equals(targetLanguage, that.targetLanguage)
                 && Objects.equals(sourceLanguage, that.sourceLanguage)
                 && Objects.equals(hotkey, that.hotkey)
+                && Objects.equals(apiProfiles, that.apiProfiles)
+                && Objects.equals(activeApiProfileId, that.activeApiProfileId)
                 && Objects.equals(promptPreset, that.promptPreset)
                 && Objects.equals(customPrompt, that.customPrompt)
                 && showPhonetic == that.showPhonetic
@@ -197,7 +344,8 @@ public class TranslationSettings {
 
     @Override
     public int hashCode() {
-        return Objects.hash(baseURL, modelName, targetLanguage, sourceLanguage, hotkey,
-                promptPreset, customPrompt, showPhonetic, showExplanation, showExamples);
+        return Objects.hash(baseURL, modelName, defaultModelName, targetLanguage, sourceLanguage, hotkey,
+                apiProfiles, activeApiProfileId, promptPreset, customPrompt,
+                showPhonetic, showExplanation, showExamples);
     }
 }

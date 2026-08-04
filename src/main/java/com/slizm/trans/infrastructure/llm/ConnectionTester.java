@@ -1,5 +1,7 @@
 package com.slizm.trans.infrastructure.llm;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.slizm.trans.model.TranslationSettings;
 
 import java.net.URI;
@@ -10,6 +12,7 @@ import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
 
 public class ConnectionTester {
+    private static final ObjectMapper MAPPER = new ObjectMapper();
     private final HttpClient httpClient;
 
     public ConnectionTester() {
@@ -41,6 +44,7 @@ public class ConnectionTester {
                     .thenApply(response -> {
                         int status = response.statusCode();
                         if (status >= 200 && status < 300) {
+                            validateAdvertisedModel(response.body(), settings.getModelName());
                             return "连接成功 (HTTP " + status + ")";
                         }
                         String body = response.body() == null ? "" : response.body().replaceAll("\\s+", " ").trim();
@@ -51,6 +55,38 @@ public class ConnectionTester {
                     });
         } catch (Exception e) {
             return CompletableFuture.failedFuture(e);
+        }
+    }
+
+    /**
+     * A models endpoint can be healthy while the configured model is rejected by
+     * chat completions. Validate it when the provider advertises a non-empty list,
+     * while keeping compatibility with gateways that return an empty data array.
+     */
+    private static void validateAdvertisedModel(String body, String configuredModel) {
+        if (body == null || body.isBlank() || configuredModel == null || configuredModel.isBlank()) {
+            return;
+        }
+        try {
+            JsonNode data = MAPPER.readTree(body).path("data");
+            if (!data.isArray()) {
+                return;
+            }
+            java.util.List<String> modelIds = new java.util.ArrayList<>();
+            for (JsonNode model : data) {
+                String id = model.path("id").asText("").trim();
+                if (!id.isEmpty()) {
+                    modelIds.add(id);
+                }
+            }
+            if (!modelIds.isEmpty() && !modelIds.contains(configuredModel.trim())) {
+                throw new IllegalStateException("连接成功，但模型 " + configuredModel.trim()
+                        + " 不在接口返回的可用模型列表中: " + String.join(", ", modelIds));
+            }
+        } catch (IllegalStateException e) {
+            throw e;
+        } catch (Exception ignored) {
+            // A non-standard models response must not make a healthy gateway unusable.
         }
     }
 }

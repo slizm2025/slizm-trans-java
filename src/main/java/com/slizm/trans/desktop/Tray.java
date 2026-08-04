@@ -2,19 +2,13 @@ package com.slizm.trans.desktop;
 
 import com.slizm.trans.AppModel;
 import javafx.application.Platform;
-import javafx.geometry.Insets;
-import javafx.geometry.Rectangle2D;
-import javafx.scene.Scene;
-import javafx.scene.control.Label;
-import javafx.scene.input.KeyCode;
-import javafx.scene.layout.Region;
-import javafx.scene.layout.StackPane;
-import javafx.scene.layout.VBox;
-import javafx.scene.paint.Color;
-import javafx.scene.text.Font;
-import javafx.stage.Screen;
+import javafx.scene.control.ContextMenu;
+import javafx.scene.control.MenuItem;
+import javafx.scene.control.SeparatorMenuItem;
+import javafx.stage.PopupWindow.AnchorLocation;
 import javafx.stage.Stage;
 import javafx.stage.StageStyle;
+import javafx.stage.Window;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -40,36 +34,32 @@ import javax.imageio.ImageIO;
 public final class Tray {
     private static final Logger log = LoggerFactory.getLogger(Tray.class);
 
-    private static final String CARD_STYLE =
-            "-fx-background-color: #1F2123; -fx-background-radius: 8;"
-                    + " -fx-border-color: #3A3D42; -fx-border-radius: 8; -fx-border-width: 1;"
-                    + " -fx-effect: dropshadow(three-pass-box, rgba(0,0,0,0.55), 12, 0, 0, 3);";
-    private static final String ROW_IDLE =
-            "-fx-text-fill: #C9CDD3; -fx-background-color: transparent; -fx-background-radius: 5;";
-    private static final String ROW_HOVER =
-            "-fx-text-fill: #1F2123; -fx-background-color: #F2C14E; -fx-background-radius: 5;";
-    /** 透明 stage 四周为阴影预留的边距。 */
-    private static final int SHADOW_MARGIN = 10;
+    private static final List<String> MENU_LABELS = List.of(
+            "翻译当前选区", "打开设置", "退出 SlizmTrans");
 
     private static TrayIcon trayIcon;
     private static SystemTray systemTray;
+    private static ContextMenu popupMenu;
+    private static Stage popupOwnerStage;
+    private static Window preferredOwnerWindow;
     private static AppModel appModel;
     private static Runnable exitHandler = () -> Platform.exit();
-    /**
-     * 用真实 Stage 而不是 ContextMenu 承载菜单：
-     * ContextMenu 必须挂在某个 Window 上，而之前用的隐藏锚点窗口（opacity=0、位于屏幕外、toBack）
-     * 拿不到焦点，导致托盘点击的后续鼠标事件立刻触发 autoHide，菜单一闪而过、点不中"退出"。
-     * 独立 Stage 可以正常获得焦点，行为与系统菜单一致。
-     */
-    private static Stage menuStage;
-    /** 菜单会抢走前台焦点，所以在弹出之前就记下来源窗口，供"翻译当前选区"使用。 */
+
+    // The popup takes focus, so capture the source window before it opens.
     private static volatile long pendingSourceWindow;
+    private static boolean sourceWindowCapturedForClick;
+    private static boolean popupRequestedForClick;
 
     private Tray() {
     }
 
     public static void init(AppModel model, Runnable onExit) {
+        init(model, onExit, null);
+    }
+
+    public static void init(AppModel model, Runnable onExit, Window ownerWindow) {
         appModel = Objects.requireNonNull(model, "appModel");
+        preferredOwnerWindow = ownerWindow;
         if (onExit != null) {
             exitHandler = onExit;
         }
@@ -80,29 +70,42 @@ public final class Tray {
 
         try {
             systemTray = SystemTray.getSystemTray();
-
-            // 故意不传 PopupMenu：Windows 在 TrayIcon 关联了 PopupMenu 时会自己弹出原生菜单，
-            // 而原生菜单在不同系统字体/代码页下会把中文渲染成方块。这里改为由 JavaFX 接管右键。
+            popupMenu = createPopupMenu();
             trayIcon = new TrayIcon(createIcon(), "SlizmTrans");
             trayIcon.setImageAutoSize(true);
             trayIcon.addMouseListener(new MouseAdapter() {
                 @Override
-                public void mouseReleased(MouseEvent e) {
-                    if (e.isPopupTrigger()) {
-                        openMenu(e.getXOnScreen(), e.getYOnScreen());
+                public void mousePressed(MouseEvent event) {
+                    if (!isSecondaryClick(event)) {
+                        return;
+                    }
+                    rememberSourceWindow();
+                    sourceWindowCapturedForClick = true;
+                    if (!popupRequestedForClick) {
+                        popupRequestedForClick = true;
+                        openMenu(event.getXOnScreen(), event.getYOnScreen());
                     }
                 }
 
                 @Override
-                public void mousePressed(MouseEvent e) {
-                    if (e.isPopupTrigger()) {
-                        openMenu(e.getXOnScreen(), e.getYOnScreen());
+                public void mouseReleased(MouseEvent event) {
+                    if (!isSecondaryClick(event)) {
+                        return;
                     }
+                    if (!sourceWindowCapturedForClick) {
+                        rememberSourceWindow();
+                    }
+                    if (!popupRequestedForClick) {
+                        popupRequestedForClick = true;
+                        openMenu(event.getXOnScreen(), event.getYOnScreen());
+                    }
+                    sourceWindowCapturedForClick = false;
+                    popupRequestedForClick = false;
                 }
 
                 @Override
-                public void mouseClicked(MouseEvent e) {
-                    if (e.getClickCount() == 2 && e.getButton() == MouseEvent.BUTTON1) {
+                public void mouseClicked(MouseEvent event) {
+                    if (event.getClickCount() == 2 && event.getButton() == MouseEvent.BUTTON1) {
                         Platform.runLater(appModel::showSettings);
                     }
                 }
@@ -118,141 +121,111 @@ public final class Tray {
             systemTray.remove(trayIcon);
         }
         trayIcon = null;
-        Stage stage = menuStage;
-        if (stage != null) {
-            Platform.runLater(stage::hide);
+        sourceWindowCapturedForClick = false;
+        popupRequestedForClick = false;
+
+        Runnable hidePopup = () -> {
+            if (popupMenu != null) {
+                popupMenu.hide();
+            }
+            if (popupOwnerStage != null) {
+                popupOwnerStage.hide();
+            }
+            popupMenu = null;
+            popupOwnerStage = null;
+            preferredOwnerWindow = null;
+        };
+        if (Platform.isFxApplicationThread()) {
+            hidePopup.run();
+        } else {
+            Platform.runLater(hidePopup);
+        }
+    }
+
+    static boolean isSecondaryClick(MouseEvent event) {
+        return event != null
+                && (event.isPopupTrigger() || event.getButton() == MouseEvent.BUTTON3);
+    }
+
+    static List<String> menuLabels() {
+        return MENU_LABELS;
+    }
+
+    static AnchorLocation popupAnchorLocation() {
+        return AnchorLocation.WINDOW_BOTTOM_RIGHT;
+    }
+
+    private static void rememberSourceWindow() {
+        try {
+            pendingSourceWindow = appModel.captureForegroundWindow();
+        } catch (Exception e) {
+            log.debug("记录来源窗口失败: {}", e.toString());
         }
     }
 
     private static void openMenu(int screenX, int screenY) {
-        // 必须在菜单抢走焦点之前取前台窗口，否则读到的会是菜单自己。
-        long sourceWindow = 0L;
-        try {
-            sourceWindow = appModel.captureForegroundWindow();
-        } catch (Exception e) {
-            log.debug("记录来源窗口失败: {}", e.toString());
-        }
-        pendingSourceWindow = sourceWindow;
         Platform.runLater(() -> showMenuAt(screenX, screenY));
     }
 
     private static void showMenuAt(int screenX, int screenY) {
         try {
-            ensureMenuStage();
-            if (menuStage.isShowing()) {
-                menuStage.hide();
+            if (popupMenu == null) {
+                popupMenu = createPopupMenu();
+            }
+            if (popupMenu.isShowing()) {
+                popupMenu.hide();
                 return;
             }
-
-            // 未显示的 Stage 尺寸是 NaN，先以全透明显示拿到真实尺寸再定位。
-            menuStage.setOpacity(0);
-            menuStage.show();
-            menuStage.sizeToScene();
-
-            Rectangle2D bounds = Screen.getScreensForRectangle(screenX, screenY, 1, 1)
-                    .stream()
-                    .findFirst()
-                    .orElse(Screen.getPrimary())
-                    .getVisualBounds();
-            double width = menuStage.getWidth();
-            double height = menuStage.getHeight();
-            // 托盘在屏幕右下角，菜单向左上展开，右下角贴住光标。
-            double x = screenX - width + SHADOW_MARGIN;
-            double y = screenY - height + SHADOW_MARGIN;
-            x = Math.max(bounds.getMinX(), Math.min(x, bounds.getMaxX() - width));
-            y = Math.max(bounds.getMinY(), Math.min(y, bounds.getMaxY() - height));
-            menuStage.setX(x);
-            menuStage.setY(y);
-            menuStage.setOpacity(1);
-            menuStage.toFront();
-            menuStage.requestFocus();
+            Window owner = ensurePopupOwner();
+            if (owner == null) {
+                return;
+            }
+            // The tray is normally at the bottom-right of the screen. Anchor the
+            // popup's bottom-right corner to the pointer so JavaFX opens it up/left.
+            popupMenu.setAnchorLocation(popupAnchorLocation());
+            popupMenu.show(owner, screenX, screenY);
         } catch (Exception e) {
             log.warn("弹出托盘菜单失败: {}", e.toString());
         }
     }
 
-    private static void ensureMenuStage() {
-        if (menuStage != null) {
-            return;
+    private static ContextMenu createPopupMenu() {
+        ContextMenu menu = new ContextMenu();
+
+        MenuItem translate = new MenuItem(MENU_LABELS.get(0));
+        translate.setOnAction(event -> {
+            long sourceWindow = pendingSourceWindow;
+            appModel.translateSelection(sourceWindow);
+        });
+
+        MenuItem settings = new MenuItem(MENU_LABELS.get(1));
+        settings.setOnAction(event -> appModel.showSettings());
+
+        MenuItem exit = new MenuItem(MENU_LABELS.get(2));
+        exit.setOnAction(event -> exitHandler.run());
+
+        menu.getItems().setAll(translate, settings, new SeparatorMenuItem(), exit);
+        menu.setAutoHide(true);
+        return menu;
+    }
+
+    private static Window ensurePopupOwner() {
+        if (preferredOwnerWindow != null && preferredOwnerWindow.isShowing()) {
+            return preferredOwnerWindow;
         }
-
-        menuStage = new Stage(StageStyle.TRANSPARENT);
-        menuStage.setAlwaysOnTop(true);
-        menuStage.setResizable(false);
-        menuStage.setTitle("SlizmTrans");
-        for (int size : new int[]{16, 24, 32, 48}) {
-            URL url = Tray.class.getResource("/icons/app-" + size + ".png");
-            if (url != null) {
-                menuStage.getIcons().add(new javafx.scene.image.Image(url.toExternalForm()));
-            }
+        if (popupOwnerStage == null) {
+            popupOwnerStage = new Stage(StageStyle.UTILITY);
+            popupOwnerStage.setOpacity(0);
+            popupOwnerStage.setResizable(false);
+            popupOwnerStage.setWidth(1);
+            popupOwnerStage.setHeight(1);
+            popupOwnerStage.setX(-10000);
+            popupOwnerStage.setY(-10000);
+            popupOwnerStage.show();
         }
-
-        VBox items = new VBox(1,
-                menuRow("翻译当前选区", () -> appModel.translateSelection(pendingSourceWindow)),
-                menuRow("打开设置", () -> appModel.showSettings()),
-                divider(),
-                menuRow("退出 SlizmTrans", () -> exitHandler.run()));
-        items.setPadding(new Insets(6));
-        items.setStyle(CARD_STYLE);
-        items.setMinWidth(190);
-
-        StackPane wrapper = new StackPane(items);
-        wrapper.setPadding(new Insets(SHADOW_MARGIN));
-        wrapper.setStyle("-fx-background-color: transparent;");
-
-        Scene scene = new Scene(wrapper);
-        scene.setFill(Color.TRANSPARENT);
-        scene.setOnKeyPressed(e -> {
-            if (e.getCode() == KeyCode.ESCAPE) {
-                menuStage.hide();
-            }
-        });
-        menuStage.setScene(scene);
-        // 失焦即关闭，与系统菜单行为一致。
-        menuStage.focusedProperty().addListener((obs, was, focused) -> {
-            if (!focused && menuStage.isShowing()) {
-                menuStage.hide();
-            }
-        });
+        return popupOwnerStage;
     }
 
-    /**
-     * 菜单项用 Label 而不是 MenuItem：由 JavaFX 文本引擎渲染中文，
-     * 绕开 AWT 原生菜单在部分 Windows 字体配置下把汉字画成方块的问题。
-     */
-    private static Label menuRow(String text, Runnable action) {
-        Label row = new Label(text);
-        row.setFont(Font.font("Microsoft YaHei UI", 13));
-        row.setMaxWidth(Double.MAX_VALUE);
-        row.setPadding(new Insets(7, 12, 7, 12));
-        row.setStyle(ROW_IDLE);
-        row.setOnMouseEntered(e -> row.setStyle(ROW_HOVER));
-        row.setOnMouseExited(e -> row.setStyle(ROW_IDLE));
-        row.setOnMouseClicked(e -> {
-            menuStage.hide();
-            try {
-                action.run();
-            } catch (Exception ex) {
-                log.warn("托盘菜单操作失败: {}", ex.toString());
-            }
-        });
-        return row;
-    }
-
-    private static Region divider() {
-        Region line = new Region();
-        line.setMinHeight(1);
-        line.setPrefHeight(1);
-        line.setMaxHeight(1);
-        line.setStyle("-fx-background-color: #33363A;");
-        VBox.setMargin(line, new Insets(5, 8, 5, 8));
-        return line;
-    }
-
-    /**
-     * 托盘图标优先用打包好的多尺寸资源（深灰底 + 琥珀 ❯_ 提示符，与应用图标一致），
-     * 系统按 DPI 自动挑选；资源缺失时按同一套视觉现画一个 16px 兜底。
-     */
     private static Image createIcon() {
         List<Image> variants = new ArrayList<>();
         for (int size : new int[]{16, 24, 32, 48}) {
@@ -276,16 +249,16 @@ public final class Tray {
     private static Image drawFallbackIcon() {
         int size = 16;
         BufferedImage image = new BufferedImage(size, size, BufferedImage.TYPE_INT_ARGB);
-        Graphics2D g = image.createGraphics();
-        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-        g.setColor(new java.awt.Color(0x1F, 0x21, 0x23));
-        g.fillRoundRect(0, 0, size, size, 5, 5);
-        g.setColor(new java.awt.Color(0xF2, 0xC1, 0x4E));
-        g.setStroke(new BasicStroke(2f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
-        g.drawLine(5, 4, 8, 8);
-        g.drawLine(8, 8, 5, 12);
-        g.fillRect(9, 11, 4, 2);
-        g.dispose();
+        Graphics2D graphics = image.createGraphics();
+        graphics.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+        graphics.setColor(new java.awt.Color(0x1F, 0x21, 0x23));
+        graphics.fillRoundRect(0, 0, size, size, 5, 5);
+        graphics.setColor(new java.awt.Color(0xF2, 0xC1, 0x4E));
+        graphics.setStroke(new BasicStroke(2f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+        graphics.drawLine(5, 4, 8, 8);
+        graphics.drawLine(8, 8, 5, 12);
+        graphics.fillRect(9, 11, 4, 2);
+        graphics.dispose();
         return image;
     }
 }

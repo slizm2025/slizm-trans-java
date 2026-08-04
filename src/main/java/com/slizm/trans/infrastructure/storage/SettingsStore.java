@@ -1,5 +1,6 @@
 package com.slizm.trans.infrastructure.storage;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.slizm.trans.model.TranslationSettings;
@@ -35,9 +36,18 @@ public class SettingsStore {
             if (!Files.exists(settingsPath)) {
                 return TranslationSettings.defaults();
             }
-            TranslationSettings settings = mapper.readValue(settingsPath.toFile(), TranslationSettings.class);
+            JsonNode root = mapper.readTree(settingsPath.toFile());
+            TranslationSettings settings = mapper.treeToValue(root, TranslationSettings.class);
             if (settings == null) {
                 return TranslationSettings.defaults();
+            }
+            if (!root.has("apiProfiles")) {
+                settings.migrateLegacyProfile();
+            } else {
+                settings.ensureApiProfiles();
+            }
+            if (!root.has("defaultModelName")) {
+                settings.setDefaultModelName(settings.getModelName());
             }
             settings.validate();
             return settings;

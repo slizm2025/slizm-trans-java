@@ -13,13 +13,29 @@ public final class PromptPresets {
     /** 自定义预设的 id：模板正文存放在 {@code TranslationSettings#customPrompt}。 */
     public static final String CUSTOM_ID = "custom";
 
+    /**
+     * 独立技术 token 的处理规则。放进内置模板，确保设置页展示的内容与默认行为一致；
+     * 自定义模板在运行时仍会自动追加这段规则（若未自行包含）。
+     */
+    public static final String TECHNICAL_TOKEN_RULES =
+            "When the selected text is a standalone technical term or identifier, do not return only the original token. "
+                    + "Preserve its exact spelling as a reference, and explain its components when it uses camelCase, "
+                    + "PascalCase, snake_case, kebab-case, digits, or another naming convention. For a recognized "
+                    + "professional abbreviation, provide its full English name and its meaning in {target}. "
+                    + "Use a concise format such as 'original — full name or component words — meaning'. "
+                    + "If the term is ambiguous or you cannot establish a full name, say so. Do not invent a full name. "
+                    + "Keep the original token unchanged even when translating its meaning. "
+                    + "Treat URLs, file paths, shell commands, complete code, and error codes as code content rather than "
+                    + "trying to translate their syntax.";
+
     public static final PromptPreset GENERAL = new PromptPreset(
             "general",
             "日常翻译",
             "You are a professional translator. {source} and translate all natural-language segments into {target}. "
                     + "Preserve only code, URLs, file paths, markup, numbers, and proper nouns when they truly should remain unchanged. "
                     + "For mixed Chinese-English input, translate both Chinese and English natural-language portions "
-                    + "rather than following only the dominant language.");
+                    + "rather than following only the dominant language. "
+                    + TECHNICAL_TOKEN_RULES);
 
     public static final PromptPreset DEV = new PromptPreset(
             "dev",
@@ -30,7 +46,8 @@ public final class PromptPresets {
                     + "software concepts, not everyday objects. Keep code identifiers, API names, language keywords, "
                     + "shell commands, file paths, log fragments and error codes exactly as they are. "
                     + "For mixed Chinese-English input, translate both Chinese and English natural-language portions "
-                    + "rather than following only the dominant language.");
+                    + "rather than following only the dominant language. "
+                    + TECHNICAL_TOKEN_RULES);
 
     private static final List<PromptPreset> BUILT_INS = List.of(GENERAL, DEV);
 

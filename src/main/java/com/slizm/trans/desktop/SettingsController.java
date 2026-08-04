@@ -2,6 +2,7 @@ package com.slizm.trans.desktop;
 
 import com.slizm.trans.AppModel;
 import com.slizm.trans.infrastructure.windows.WindowsDarkTitleBar;
+import com.slizm.trans.model.ApiProfile;
 import com.slizm.trans.model.HotkeyConfiguration;
 import com.slizm.trans.model.LanguageOption;
 import com.slizm.trans.model.LanguageOptions;
@@ -11,6 +12,7 @@ import com.slizm.trans.model.TranslationSettings;
 import javafx.application.Platform;
 import javafx.fxml.FXML;
 import javafx.geometry.Pos;
+import javafx.scene.control.Accordion;
 import javafx.scene.control.Alert;
 import javafx.scene.control.Button;
 import javafx.scene.control.CheckBox;
@@ -20,11 +22,17 @@ import javafx.scene.control.ListCell;
 import javafx.scene.control.PasswordField;
 import javafx.scene.control.TextArea;
 import javafx.scene.control.TextField;
+import javafx.scene.control.TitledPane;
 import javafx.scene.layout.HBox;
+import javafx.scene.layout.VBox;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 
 public class SettingsController {
     private static final Logger log = LoggerFactory.getLogger(SettingsController.class);
@@ -32,9 +40,11 @@ public class SettingsController {
     /** 下拉框里代表"自定义"的哨兵项，模板正文以 promptArea 中的内容为准。 */
     private static final PromptPreset CUSTOM_SENTINEL = new PromptPreset(PromptPresets.CUSTOM_ID, "自定义", "");
 
-    @FXML private TextField baseUrlField;
-    @FXML private PasswordField apiKeyField;
-    @FXML private TextField modelField;
+    @FXML private ComboBox<ApiProfile> profileSelector;
+    @FXML private Accordion profileAccordion;
+    @FXML private Button deleteProfileButton;
+    @FXML private TitledPane profilesSection;
+    @FXML private TextField defaultModelField;
     @FXML private ComboBox<LanguageOption> targetLanguageBox;
     @FXML private ComboBox<LanguageOption> sourceLanguageBox;
     @FXML private ComboBox<PromptPreset> promptPresetBox;
@@ -55,12 +65,22 @@ public class SettingsController {
     private String lastCustomPrompt = "";
     /** 程序批量刷新提示词控件时置位，抑制联动监听互相触发。 */
     private boolean syncingPrompt;
+    private boolean syncingProfiles;
+    private final Map<String, ProfileEditor> profileEditors = new LinkedHashMap<>();
+    private TranslationSettings loadedSettings;
 
     @FXML
     private void initialize() {
         configureLanguageBox(targetLanguageBox, LanguageOptions.targets());
         configureLanguageBox(sourceLanguageBox, LanguageOptions.sources());
         configurePromptControls();
+        profileSelector.setCellFactory(list -> new ProfileCell());
+        profileSelector.setButtonCell(new ProfileCell());
+        profileSelector.valueProperty().addListener((obs, old, selected) -> {
+            if (!syncingProfiles && selected != null) {
+                expandProfile(selected.getId());
+            }
+        });
 
         hotkeyRecorder.setOnRecorded(hotkey -> Platform.runLater(() -> {
             hotkeyField.setText(hotkey);
@@ -133,9 +153,9 @@ public class SettingsController {
             return;
         }
         TranslationSettings settings = appModel.getSettings();
-        baseUrlField.setText(settings.getBaseURL());
-        apiKeyField.setText(appModel.getApiKey());
-        modelField.setText(settings.getModelName());
+        loadedSettings = settings;
+        renderProfiles(settings, appModel.getApiKeys());
+        defaultModelField.setText(settings.getDefaultModelName());
         selectLanguage(targetLanguageBox, settings.getTargetLanguage(), LanguageOptions.targets());
         selectLanguage(sourceLanguageBox, settings.getSourceLanguage(), LanguageOptions.sources());
         loadPromptFrom(settings);
@@ -146,6 +166,116 @@ public class SettingsController {
         historyPathLabel.setText(appModel.getHistoryDir().toString());
         statusLabel.setText("");
         hotkeyStatusLabel.setText("");
+    }
+
+    private void renderProfiles(TranslationSettings settings, Map<String, String> apiKeys) {
+        syncingProfiles = true;
+        try {
+            profileEditors.clear();
+            profileAccordion.getPanes().clear();
+            profileSelector.getItems().clear();
+            for (ApiProfile profile : settings.getApiProfiles()) {
+                ProfileEditor editor = new ProfileEditor(profile, apiKeys.getOrDefault(profile.getId(), ""),
+                        profile.getId().equals(settings.getActiveApiProfileId()));
+                profileEditors.put(profile.getId(), editor);
+                profileAccordion.getPanes().add(editor.pane);
+                profileSelector.getItems().add(profile);
+            }
+            ApiProfile active = findProfile(settings.getActiveApiProfileId());
+            profileSelector.getSelectionModel().select(active == null
+                    ? profileSelector.getItems().get(0) : active);
+            deleteProfileButton.setDisable(profileSelector.getItems().size() <= 1);
+        } finally {
+            syncingProfiles = false;
+        }
+        if (profileSelector.getValue() != null) {
+            expandProfile(profileSelector.getValue().getId());
+        }
+    }
+
+    private ApiProfile findProfile(String id) {
+        if (id == null) {
+            return null;
+        }
+        for (ApiProfile profile : profileSelector.getItems()) {
+            if (id.equals(profile.getId())) {
+                return profile;
+            }
+        }
+        return null;
+    }
+
+    private void refreshProfileSelector() {
+        String selectedId = profileSelector.getValue() == null
+                ? null
+                : profileSelector.getValue().getId();
+        syncingProfiles = true;
+        try {
+            profileSelector.getItems().setAll(new ArrayList<>(profileSelector.getItems()));
+            if (selectedId != null) {
+                profileSelector.getSelectionModel().select(findProfile(selectedId));
+            }
+        } finally {
+            syncingProfiles = false;
+        }
+    }
+
+    private void expandProfile(String id) {
+        ProfileEditor editor = profileEditors.get(id);
+        if (editor == null) {
+            return;
+        }
+        syncingProfiles = true;
+        try {
+            profileSelector.getSelectionModel().select(findProfile(id));
+            for (ApiProfile profile : profileSelector.getItems()) {
+                ProfileEditor current = profileEditors.get(profile.getId());
+                if (current != null) {
+                    boolean selected = profile.getId().equals(id);
+                    current.active.setSelected(selected);
+                    current.pane.setText(headerText(profile, selected));
+                }
+            }
+            profileAccordion.setExpandedPane(editor.pane);
+        } finally {
+            syncingProfiles = false;
+        }
+    }
+
+    @FXML
+    private void handleAddProfile() {
+        String id = UUID.randomUUID().toString();
+        ApiProfile profile = new ApiProfile(id, "新配置组", "https://api.openai.com/v1",
+                defaultModelField.getText());
+        profilesSection.setExpanded(true);
+        ProfileEditor editor = new ProfileEditor(profile, "", true);
+        profileEditors.put(id, editor);
+        profileAccordion.getPanes().add(editor.pane);
+        profileSelector.getItems().add(profile);
+        profileSelector.getSelectionModel().select(profile);
+        expandProfile(id);
+        deleteProfileButton.setDisable(false);
+        statusLabel.setText("已新增配置组，请填写地址和 API Key 后保存");
+    }
+
+    @FXML
+    private void handleDeleteProfile() {
+        ApiProfile selected = profileSelector.getValue();
+        if (selected == null) {
+            return;
+        }
+        if (profileSelector.getItems().size() <= 1) {
+            showError("无法删除", "至少需要保留一个 API 配置组");
+            return;
+        }
+        profileEditors.remove(selected.getId());
+        profileSelector.getItems().remove(selected);
+        profileAccordion.getPanes().removeIf(pane -> selected.getId().equals(pane.getUserData()));
+        ApiProfile replacement = profileSelector.getItems().get(0);
+        profileSelector.getSelectionModel().select(replacement);
+        expandProfile(replacement.getId());
+        deleteProfileButton.setDisable(profileSelector.getItems().size() <= 1);
+        statusLabel.setText("配置组已移除，点击「保存设置」后正式删除");
     }
 
     private void loadPromptFrom(TranslationSettings settings) {
@@ -208,7 +338,7 @@ public class SettingsController {
     private void handleTestConnection() {
         try {
             TranslationSettings candidate = collectSettings();
-            String apiKey = apiKeyField.getText();
+            String apiKey = selectedApiKey(candidate.getActiveApiProfileId());
             testButton.setDisable(true);
             statusLabel.setText("正在测试连接...");
             appModel.testConnection(candidate, apiKey)
@@ -231,7 +361,7 @@ public class SettingsController {
         try {
             TranslationSettings candidate = collectSettings();
             HotkeyConfiguration.parse(candidate.getHotkey());
-            String hotkeyWarning = appModel.saveSettings(candidate, apiKeyField.getText());
+            String hotkeyWarning = appModel.saveSettings(candidate, collectApiKeys());
             if (hotkeyWarning != null) {
                 statusLabel.setText("设置已保存，但快捷键未生效");
                 showWarning("快捷键未生效",
@@ -263,8 +393,16 @@ public class SettingsController {
 
     private TranslationSettings collectSettings() {
         TranslationSettings settings = new TranslationSettings();
-        settings.setBaseURL(baseUrlField.getText());
-        settings.setModelName(modelField.getText());
+        List<ApiProfile> profiles = new ArrayList<>();
+        String activeId = profileSelector.getValue() == null ? null : profileSelector.getValue().getId();
+        for (ProfileEditor editor : profileEditors.values()) {
+            ApiProfile profile = editor.collectProfile();
+            profile.validate();
+            profiles.add(profile);
+        }
+        settings.setApiProfiles(profiles);
+        settings.setActiveApiProfileId(activeId);
+        settings.setDefaultModelName(defaultModelField.getText());
         settings.setTargetLanguage(selectedCode(targetLanguageBox));
         settings.setSourceLanguage(selectedCode(sourceLanguageBox));
         settings.setHotkey(hotkeyField.getText());
@@ -274,6 +412,24 @@ public class SettingsController {
         settings.setShowExamples(examplesCheck.isSelected());
         settings.validate();
         return settings;
+    }
+
+    private Map<String, String> collectApiKeys() {
+        Map<String, String> apiKeys = new LinkedHashMap<>();
+        for (ProfileEditor editor : profileEditors.values()) {
+            String apiKey = editor.apiKeyField.getText() == null ? "" : editor.apiKeyField.getText().trim();
+            if (apiKey.isBlank()
+                    && !ApiProfile.LEGACY_ID.equals(editor.id)) {
+                throw new IllegalArgumentException("API Key 不能为空: " + editor.nameField.getText());
+            }
+            apiKeys.put(editor.id, apiKey);
+        }
+        return apiKeys;
+    }
+
+    private String selectedApiKey(String profileId) {
+        ProfileEditor editor = profileEditors.get(profileId);
+        return editor == null || editor.apiKeyField.getText() == null ? "" : editor.apiKeyField.getText();
     }
 
     /**
@@ -315,8 +471,8 @@ public class SettingsController {
         alert.setContentText(message);
         alert.getDialogPane().getStylesheets()
                 .add(SettingsController.class.getResource("/css/settings.css").toExternalForm());
-        if (baseUrlField.getScene() != null && baseUrlField.getScene().getWindow() != null) {
-            alert.initOwner(baseUrlField.getScene().getWindow());
+        if (profileSelector.getScene() != null && profileSelector.getScene().getWindow() != null) {
+            alert.initOwner(profileSelector.getScene().getWindow());
         }
         alert.setOnShown(e -> Platform.runLater(() -> WindowsDarkTitleBar.apply(title)));
         alert.showAndWait();
@@ -362,5 +518,75 @@ public class SettingsController {
             setGraphic(null);
             setText(empty || item == null ? null : item.displayName());
         }
+    }
+
+    private static final class ProfileCell extends ListCell<ApiProfile> {
+        @Override
+        protected void updateItem(ApiProfile item, boolean empty) {
+            super.updateItem(item, empty);
+            setText(empty || item == null ? null : item.getName());
+        }
+    }
+
+    private final class ProfileEditor {
+        private final String id;
+        private TitledPane pane;
+        private final TextField nameField = new TextField();
+        private final TextField baseUrlField = new TextField();
+        private final TextField modelField = new TextField();
+        private final PasswordField apiKeyField = new PasswordField();
+        private final CheckBox active = new CheckBox("作为当前使用配置");
+
+        private ProfileEditor(ApiProfile profile, String apiKey, boolean selected) {
+            this.id = profile.getId();
+            nameField.setText(profile.getName());
+            baseUrlField.setText(profile.getBaseURL());
+            modelField.setText(profile.getModelName());
+            apiKeyField.setText(apiKey == null ? "" : apiKey);
+            nameField.getStyleClass().add("mono");
+            baseUrlField.getStyleClass().add("mono");
+            modelField.getStyleClass().add("mono");
+            apiKeyField.getStyleClass().add("mono");
+            active.setSelected(selected);
+            active.setOnAction(event -> expandProfile(id));
+            nameField.textProperty().addListener((obs, old, value) -> {
+                ApiProfile item = findProfile(id);
+                if (item != null) {
+                    item.setName(value);
+                    refreshProfileSelector();
+                    pane.setText(headerText(item, active.isSelected()));
+                }
+            });
+            VBox content = new VBox(7,
+                    labeled("名称", nameField),
+                    labeled("API 地址", baseUrlField),
+                    labeled("模型", modelField),
+                    labeled("API Key", apiKeyField),
+                    active);
+            content.getStyleClass().add("profile-editor");
+            pane = new TitledPane(headerText(profile, selected), content);
+            pane.setUserData(id);
+            pane.setAnimated(false);
+            pane.expandedProperty().addListener((obs, wasExpanded, expanded) -> {
+                if (expanded && !syncingProfiles) {
+                    expandProfile(id);
+                }
+            });
+        }
+
+        private ApiProfile collectProfile() {
+            ApiProfile profile = new ApiProfile(id, nameField.getText(), baseUrlField.getText(), modelField.getText());
+            return profile;
+        }
+
+        private VBox labeled(String label, javafx.scene.Node field) {
+            VBox box = new VBox(3, new Label(label), field);
+            box.getStyleClass().add("profile-field");
+            return box;
+        }
+    }
+
+    private static String headerText(ApiProfile profile, boolean active) {
+        return profile.getName() + (active ? "  · 当前使用" : "");
     }
 }

@@ -39,27 +39,6 @@
     -fx-padding: 0 6 1 6;
 }
 
-.pin-button {
-    -fx-font-size: 10px;
-    -fx-background-color: transparent;
-    -fx-background-radius: 4;
-    -fx-text-fill: #8B9098;
-    -fx-border-color: #3A3D42;
-    -fx-border-radius: 4;
-    -fx-padding: 1 8 1 8;
-    -fx-cursor: hand;
-}
-
-.pin-button:hover {
-    -fx-border-color: #F2C14E;
-    -fx-text-fill: #E8E6E1;
-}
-
-.pin-button:selected {
-    -fx-background-color: #F2C14E;
-    -fx-border-color: #F2C14E;
-    -fx-text-fill: #1F2123;
-}
 
 .close-button {
     -fx-font-size: 11px;

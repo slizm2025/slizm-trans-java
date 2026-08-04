@@ -9,6 +9,7 @@ import com.slizm.trans.infrastructure.storage.SettingsStore;
 import com.slizm.trans.infrastructure.storage.TranslationHistoryStore;
 import com.slizm.trans.infrastructure.windows.GlobalHotkeyService;
 import com.slizm.trans.infrastructure.windows.UiaSelectionSidecarClient;
+import com.slizm.trans.model.ApiProfile;
 import com.slizm.trans.model.HotkeyConfiguration;
 import com.slizm.trans.model.SelectionResult;
 import com.slizm.trans.model.TranslationSettings;
@@ -26,6 +27,8 @@ import java.awt.Desktop;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 public class AppModel {
     private static final Logger log = LoggerFactory.getLogger(AppModel.class);
@@ -72,8 +75,11 @@ public class AppModel {
         this.connectionTester = connectionTester;
         this.hotkeyService = hotkeyService;
         this.settings = settingsStore.load();
+        this.settings.ensureApiProfiles();
         try {
-            this.apiKey = secretStore.loadApiKey();
+            Map<String, String> storedKeys = secretStore.loadApiKeys();
+            this.apiKey = resolveApiKey(storedKeys, this.settings);
+            migrateLegacyApiKeyIfNeeded(storedKeys, this.settings);
         } catch (Exception e) {
             log.warn("加载 API Key 失败: {}", e.getMessage());
             this.apiKey = "";
@@ -105,17 +111,73 @@ public class AppModel {
         return apiKey;
     }
 
+    public Map<String, String> getApiKeys() {
+        try {
+            return new LinkedHashMap<>(secretStore.loadApiKeys());
+        } catch (Exception e) {
+            log.warn("加载 API Key 配置失败: {}", e.getMessage());
+            return new LinkedHashMap<>();
+        }
+    }
+
     /**
      * 保存设置并重建服务、重绑热键。
      * 返回 null 表示完全成功；返回非 null 表示配置已保存但全局热键未生效，内容为可展示给用户的原因。
      */
     public String saveSettings(TranslationSettings newSettings, String newApiKey) throws Exception {
+        newSettings.ensureApiProfiles();
+        String activeId = newSettings.getActiveApiProfileId();
+        Map<String, String> keys = getApiKeys();
+        keys.put(activeId, newApiKey == null ? "" : newApiKey);
+        return saveSettings(newSettings, keys);
+    }
+
+    public String saveSettings(TranslationSettings newSettings, Map<String, String> newApiKeys) throws Exception {
+        newSettings.ensureApiProfiles();
         newSettings.validate();
         HotkeyConfiguration.parse(newSettings.getHotkey());
-        settingsStore.save(newSettings);
-        secretStore.saveApiKey(newApiKey == null ? "" : newApiKey);
+
+        Map<String, String> previousKeys;
+        try {
+            previousKeys = new LinkedHashMap<>(secretStore.loadApiKeys());
+        } catch (Exception e) {
+            throw new IllegalStateException("加载现有 API Key 失败，未保存设置", e);
+        }
+
+        Map<String, String> normalizedKeys = new LinkedHashMap<>();
+        for (var profile : newSettings.getApiProfiles()) {
+            String key = newApiKeys == null ? null : newApiKeys.get(profile.getId());
+            if ((key == null || key.isBlank())
+                    && !ApiProfile.LEGACY_ID.equals(profile.getId())) {
+                throw new IllegalArgumentException("API Key 不能为空: " + profile.getName());
+            }
+            normalizedKeys.put(profile.getId(), key == null ? "" : key.trim());
+        }
+
+        String activeId = newSettings.getActiveApiProfileId();
+        String activeKey = normalizedKeys.getOrDefault(activeId, "");
+        TranslationSettings previousSettings = this.settings;
+        String previousApiKey = this.apiKey;
+        try {
+            // 先提交凭据；元数据保存失败时恢复旧凭据，避免删除配置后遗留可用密钥。
+            secretStore.saveApiKeys(normalizedKeys);
+            try {
+                settingsStore.save(newSettings);
+            } catch (Exception settingsError) {
+                try {
+                    secretStore.saveApiKeys(previousKeys);
+                } catch (Exception restoreError) {
+                    settingsError.addSuppressed(restoreError);
+                }
+                throw settingsError;
+            }
+        } catch (Exception e) {
+            this.settings = previousSettings;
+            this.apiKey = previousApiKey;
+            throw e;
+        }
         this.settings = newSettings.copy();
-        this.apiKey = newApiKey == null ? "" : newApiKey;
+        this.apiKey = activeKey;
         translationController.setService(new TranslationService(this.settings, this.apiKey));
         translationController.setLanguages(this.settings.getSourceLanguage(), this.settings.getTargetLanguage());
         boolean hotkeyOk = rebindHotkey();
@@ -265,6 +327,43 @@ public class AppModel {
             Panel.show(original, translated);
         } else {
             Platform.runLater(() -> Panel.show(original, translated));
+        }
+    }
+
+    private static String resolveApiKey(Map<String, String> storedKeys, TranslationSettings settings) {
+        if (storedKeys == null) {
+            return "";
+        }
+        String activeId = settings.getActiveApiProfileId();
+        String active = storedKeys.get(activeId);
+        if (active != null) {
+            return active;
+        }
+        String legacy = storedKeys.get(ApiProfile.LEGACY_ID);
+        if (legacy != null) {
+            return legacy;
+        }
+        String defaultKey = storedKeys.get(ApiProfile.DEFAULT_ID);
+        return defaultKey == null ? "" : defaultKey;
+    }
+
+    private void migrateLegacyApiKeyIfNeeded(Map<String, String> storedKeys, TranslationSettings loadedSettings) {
+        if (storedKeys == null || storedKeys.containsKey(loadedSettings.getActiveApiProfileId())) {
+            return;
+        }
+        String legacy = storedKeys.get(ApiProfile.LEGACY_ID);
+        if (legacy == null) {
+            legacy = storedKeys.get(ApiProfile.DEFAULT_ID);
+        }
+        if (legacy == null) {
+            return;
+        }
+        Map<String, String> migrated = new LinkedHashMap<>(storedKeys);
+        migrated.put(loadedSettings.getActiveApiProfileId(), legacy);
+        try {
+            secretStore.saveApiKeys(migrated);
+        } catch (Exception e) {
+            log.debug("迁移旧 API Key 到当前配置组失败: {}", e.toString());
         }
     }
 }

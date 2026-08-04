@@ -133,6 +133,56 @@ class UiaSelectionSidecarClientTest {
     }
 
     @Test
+    void recognisesAccessViolationExitCode(@TempDir Path tempDir) throws Exception {
+        Path sidecar = Files.createFile(tempDir.resolve("UiaSelection.exe"));
+        // -1073741819 == 0xC0000005: the sidecar crashed in TextPatternRange.GetText and produced no
+        // protocol output at all. The raw exit code must not leak to the user verbatim.
+        UiaSelectionSidecarClient sidecarClient = new UiaSelectionSidecarClient(
+                sidecar,
+                1,
+                new ObjectMapper(),
+                (ignored, arguments) -> new StubProcess("", "", -1073741819));
+
+        SelectionResult result = sidecarClient.getSelectedText();
+
+        assertFalse(result.isSuccess());
+        assertTrue(result.getError().contains("意外崩溃"));
+        assertTrue(result.getError().contains("-1073741819"));
+    }
+
+    @Test
+    void recognisesStackOverflowExitCode(@TempDir Path tempDir) throws Exception {
+        Path sidecar = Files.createFile(tempDir.resolve("UiaSelection.exe"));
+        UiaSelectionSidecarClient sidecarClient = new UiaSelectionSidecarClient(
+                sidecar,
+                1,
+                new ObjectMapper(),
+                (ignored, arguments) -> new StubProcess("", "", -1073741571));
+
+        SelectionResult result = sidecarClient.getSelectedText();
+
+        assertFalse(result.isSuccess());
+        assertTrue(result.getError().contains("栈溢出"));
+        assertTrue(result.getError().contains("-1073741571"));
+    }
+
+    @Test
+    void reportsOrdinaryNegativeExitCodeAsCrash(@TempDir Path tempDir) throws Exception {
+        Path sidecar = Files.createFile(tempDir.resolve("UiaSelection.exe"));
+        UiaSelectionSidecarClient sidecarClient = new UiaSelectionSidecarClient(
+                sidecar,
+                1,
+                new ObjectMapper(),
+                (ignored, arguments) -> new StubProcess("", "fatal-syscall", -42));
+
+        SelectionResult result = sidecarClient.getSelectedText();
+
+        assertFalse(result.isSuccess());
+        assertTrue(result.getError().contains("意外崩溃"));
+        assertTrue(result.getError().contains("-42"));
+    }
+
+    @Test
     void reportsAndCleansUpTimedOutSidecar(@TempDir Path tempDir) throws Exception {
         Path sidecar = Files.createFile(tempDir.resolve("UiaSelection.exe"));
         AtomicReference<StubProcess> processReference = new AtomicReference<>();

@@ -38,6 +38,7 @@ public class App extends Application {
             Platform.setImplicitExit(false);
             appModel = new AppModel();
             settingsStage = primaryStage;
+            Panel.setOwnerWindow(primaryStage);
 
             FXMLLoader loader = new FXMLLoader(App.class.getResource("/fxml/SettingsView.fxml"));
             if (loader.getLocation() == null) {
@@ -99,7 +100,7 @@ public class App extends Application {
                 }
             });
 
-            Tray.init(appModel, this::exitApplication);
+            Tray.init(appModel, this::exitApplication, primaryStage);
             appModel.start();
             // 已配置过 API Key 时静默启动到托盘；仅首次运行（未配置）才弹出设置窗口引导配置。
             boolean needsSetup = appModel.getApiKey() == null || appModel.getApiKey().isBlank();
@@ -117,6 +118,7 @@ public class App extends Application {
 
     @Override
     public void stop() {
+        Panel.dispose();
         if (appModel != null) {
             appModel.shutdown();
         }
@@ -128,6 +130,7 @@ public class App extends Application {
             if (settingsStage != null) {
                 settingsStage.hide();
             }
+            Panel.dispose();
             Platform.exit();
             System.exit(0);
         });

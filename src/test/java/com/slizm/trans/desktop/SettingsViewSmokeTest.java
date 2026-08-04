@@ -1,15 +1,39 @@
 package com.slizm.trans.desktop;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.slizm.trans.AppModel;
+import com.slizm.trans.infrastructure.llm.ConnectionTester;
+import com.slizm.trans.infrastructure.storage.FileSecretStore;
+import com.slizm.trans.infrastructure.storage.SettingsStore;
+import com.slizm.trans.infrastructure.windows.GlobalHotkeyService;
+import com.slizm.trans.infrastructure.windows.UiaSelectionSidecarClient;
+import com.slizm.trans.model.ApiProfile;
+import com.slizm.trans.model.PromptPresets;
 import javafx.application.Platform;
 import javafx.fxml.FXMLLoader;
+import javafx.scene.Node;
+import javafx.scene.control.Accordion;
+import javafx.scene.control.Button;
+import javafx.scene.control.ComboBox;
+import javafx.scene.control.PasswordField;
+import javafx.scene.control.TextArea;
+import javafx.scene.control.TextField;
+import javafx.scene.control.TitledPane;
+import javafx.scene.layout.HBox;
+import javafx.scene.layout.VBox;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.net.http.HttpClient;
+import java.nio.file.Path;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -39,6 +63,15 @@ class SettingsViewSmokeTest {
                 FXMLLoader loader = new FXMLLoader(SettingsViewSmokeTest.class.getResource("/fxml/SettingsView.fxml"));
                 Object root = loader.load();
                 assertNotNull(root);
+                TitledPane profilesSection = (TitledPane) loader.getNamespace().get("profilesSection");
+                TitledPane promptSection = (TitledPane) loader.getNamespace().get("promptSection");
+                HBox outputOptions = (HBox) loader.getNamespace().get("outputOptions");
+                assertNotNull(profilesSection);
+                assertNotNull(promptSection);
+                assertNotNull(outputOptions);
+                assertFalse(profilesSection.isExpanded());
+                assertFalse(promptSection.isExpanded());
+                assertEquals(3, outputOptions.getChildren().size());
                 controller.set(loader.getController());
             } catch (Throwable t) {
                 failure.set(t);
@@ -52,6 +85,205 @@ class SettingsViewSmokeTest {
         }
         assertNotNull(controller.get(), "fx:controller 未注入");
         assertTrue(controller.get() instanceof SettingsController);
+    }
+
+    @Test
+    void settingsPageShowsUpdatedBuiltInTechnicalTokenPrompt(@TempDir Path tempDir) throws Exception {
+        ensureJavaFxStarted();
+        Path settingsPath = tempDir.resolve("settings.json");
+        SettingsStore settingsStore = new SettingsStore(settingsPath);
+        FileSecretStore secretStore = new FileSecretStore(tempDir.resolve("api-key.dat"));
+        AppModel appModel = new AppModel(
+                settingsStore,
+                secretStore,
+                new UiaSelectionSidecarClient(tempDir.resolve("missing-sidecar.exe"), 1, new ObjectMapper()),
+                new ConnectionTester(HttpClient.newHttpClient()),
+                new GlobalHotkeyService());
+
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        AtomicReference<String> prompt = new AtomicReference<>();
+        CountDownLatch done = new CountDownLatch(1);
+        Platform.runLater(() -> {
+            try {
+                FXMLLoader loader = new FXMLLoader(SettingsViewSmokeTest.class.getResource("/fxml/SettingsView.fxml"));
+                loader.load();
+                SettingsController controller = loader.getController();
+                controller.setAppModel(appModel);
+        TextArea promptArea = (TextArea) loader.getNamespace().get("promptArea");
+                ComboBox<?> profileSelector = (ComboBox<?>) loader.getNamespace().get("profileSelector");
+                Accordion profileAccordion = (Accordion) loader.getNamespace().get("profileAccordion");
+                assertNotNull(profileSelector);
+                assertNotNull(profileAccordion);
+                assertTrue(profileAccordion.getPanes().size() == 1);
+                prompt.set(promptArea.getText());
+            } catch (Throwable t) {
+                failure.set(t);
+            } finally {
+                done.countDown();
+            }
+        });
+        assertTrue(done.await(15, TimeUnit.SECONDS), "设置页提示词加载超时");
+        appModel.shutdown();
+        if (failure.get() != null) {
+            throw new AssertionError("设置页提示词加载失败", failure.get());
+        }
+        assertNotNull(prompt.get());
+        assertTrue(prompt.get().contains("When the selected text is a standalone technical term or identifier"));
+        assertTrue(prompt.get().contains("camelCase"));
+        assertTrue(prompt.get().contains("full English name"));
+        assertTrue(prompt.get().equals(PromptPresets.GENERAL.template()));
+    }
+
+    @Test
+    void profileEditorSupportsSelectionCollapseAddDeleteAndBufferedEditing(@TempDir Path tempDir)
+            throws Exception {
+        ensureJavaFxStarted();
+        AppModel appModel = new AppModel(
+                new SettingsStore(tempDir.resolve("settings.json")),
+                new FileSecretStore(tempDir.resolve("api-key.dat")),
+                new UiaSelectionSidecarClient(tempDir.resolve("missing-sidecar.exe"), 1, new ObjectMapper()),
+                new ConnectionTester(HttpClient.newHttpClient()),
+                new GlobalHotkeyService());
+
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        CountDownLatch done = new CountDownLatch(1);
+        Platform.runLater(() -> {
+            try {
+                FXMLLoader loader = new FXMLLoader(SettingsViewSmokeTest.class.getResource("/fxml/SettingsView.fxml"));
+                loader.load();
+                SettingsController controller = loader.getController();
+                controller.setAppModel(appModel);
+
+                @SuppressWarnings("unchecked")
+                ComboBox<ApiProfile> selector = (ComboBox<ApiProfile>) loader.getNamespace().get("profileSelector");
+                Accordion accordion = (Accordion) loader.getNamespace().get("profileAccordion");
+                TextField defaultModel = (TextField) loader.getNamespace().get("defaultModelField");
+                Button add = (Button) loader.getNamespace().get("addProfileButton");
+                Button delete = (Button) loader.getNamespace().get("deleteProfileButton");
+                assertEquals(1, selector.getItems().size());
+                assertEquals(1, accordion.getPanes().size());
+                assertNotNull(defaultModel);
+                assertTrue(accordion.getExpandedPane() != null, "当前配置组应默认展开");
+
+                defaultModel.setText("new-profile-model");
+                add.fire();
+                assertEquals(2, selector.getItems().size());
+                assertEquals(2, accordion.getPanes().size());
+                TitledPane addedPane = accordion.getExpandedPane();
+                assertNotNull(addedPane, "新增配置组应自动展开");
+                assertEquals(selector.getValue().getId(), addedPane.getUserData());
+
+                java.util.List<TextField> textFields = findDescendants(addedPane, TextField.class);
+                TextField name = textFields.get(0);
+                TextField baseUrl = textFields.get(1);
+                TextField model = textFields.get(2);
+                PasswordField key = findDescendant(addedPane, PasswordField.class);
+                assertNotNull(name);
+                assertNotNull(baseUrl);
+                assertNotNull(model);
+                assertEquals("new-profile-model", model.getText());
+                assertNotNull(key);
+                name.setText("备用网关");
+                baseUrl.setText("https://backup.example/v1");
+                model.setText("backup-model");
+                key.setText("key-two");
+
+                addedPane.setExpanded(false);
+                assertFalse(addedPane.isExpanded());
+                assertEquals(addedPane.getUserData(), selector.getValue().getId(),
+                        "折叠不应从选择器移除配置组");
+
+                selector.getSelectionModel().select(0);
+                assertTrue(accordion.getExpandedPane() != null);
+                assertEquals(selector.getValue().getId(), accordion.getExpandedPane().getUserData());
+                assertFalse(addedPane.isExpanded(), "切换到其他组后原组应保持折叠");
+
+                selector.getSelectionModel().select(1);
+                java.util.List<TextField> reloadedFields = findDescendants(addedPane, TextField.class);
+                assertEquals("备用网关", reloadedFields.get(0).getText());
+                assertEquals("https://backup.example/v1", reloadedFields.get(1).getText());
+                assertEquals("backup-model", reloadedFields.get(2).getText());
+                assertEquals("备用网关  · 当前使用", addedPane.getText());
+
+                delete.fire();
+                assertEquals(1, selector.getItems().size());
+                assertEquals(1, accordion.getPanes().size());
+                assertTrue(delete.isDisabled(), "最后一个配置组不能删除");
+            } catch (Throwable t) {
+                failure.set(t);
+            } finally {
+                done.countDown();
+            }
+        });
+        assertTrue(done.await(15, TimeUnit.SECONDS), "配置组交互测试超时");
+        appModel.shutdown();
+        if (failure.get() != null) {
+            throw new AssertionError("配置组交互测试失败", failure.get());
+        }
+    }
+
+    private static <T extends Node> T findDescendant(Node root, Class<T> type) {
+        if (root == null) {
+            return null;
+        }
+        if (type.isInstance(root)) {
+            return type.cast(root);
+        }
+        if (root instanceof TitledPane titledPane) {
+            T found = findDescendant(titledPane.getContent(), type);
+            if (found != null) {
+                return found;
+            }
+        }
+        if (root instanceof javafx.scene.Parent parent) {
+            for (Node child : parent.getChildrenUnmodifiable()) {
+                T found = findDescendant(child, type);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static <T extends Node> java.util.List<T> findDescendants(
+            Node root,
+            Class<T> type) {
+        java.util.List<T> matches = new java.util.ArrayList<>();
+        collectDescendants(root, type, matches);
+        return matches;
+    }
+
+    private static <T extends Node> void collectDescendants(
+            Node root,
+            Class<T> type,
+            java.util.List<T> matches) {
+        if (root == null) {
+            return;
+        }
+        if (type.isInstance(root)) {
+            matches.add(type.cast(root));
+        }
+        if (root instanceof TitledPane titledPane) {
+            collectDescendants(titledPane.getContent(), type, matches);
+        }
+        if (root instanceof javafx.scene.Parent parent) {
+            for (Node child : parent.getChildrenUnmodifiable()) {
+                collectDescendants(child, type, matches);
+            }
+        }
+    }
+
+    private static void ensureJavaFxStarted() throws Exception {
+        try {
+            CountDownLatch started = new CountDownLatch(1);
+            Platform.startup(started::countDown);
+            Assumptions.assumeTrue(started.await(10, TimeUnit.SECONDS), "JavaFX 启动超时");
+        } catch (IllegalStateException alreadyRunning) {
+            // toolkit 已由其它测试启动，直接复用
+        } catch (Throwable headless) {
+            Assumptions.assumeTrue(false, "JavaFX 环境不可用: " + headless);
+        }
     }
 
     @AfterAll

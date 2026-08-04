@@ -42,73 +42,74 @@ internal static class Program
 
     private static SelectionPayload ReadSelection(IntPtr sourceHwnd)
     {
-        Exception? uiaException = null;
+        bool detected;
+        string? selectedText = null;
+        string? clipboardError = null;
         try
         {
-            var uiaText = TryReadUiaSelection(sourceHwnd);
-            if (!string.IsNullOrWhiteSpace(uiaText))
+            (detected, selectedText, clipboardError) = TryResolveSelection(sourceHwnd);
+        }
+        catch (Exception ex)
+        {
+            // UIA candidate enumeration threw before we could even probe for a selection.
+            // No clipboard attempt: without a UIA selection gate we risk copying the wrong content.
+            return new SelectionPayload("error", "", false, $"UIA 选区枚举失败（{FormatException(ex)}）");
+        }
+
+        if (detected)
+        {
+            if (!string.IsNullOrWhiteSpace(selectedText))
             {
-                return FromText(uiaText);
+                return FromText(selectedText);
             }
-        }
-        catch (Exception ex)
-        {
-            uiaException = ex;
+
+            var detail = string.IsNullOrWhiteSpace(clipboardError) ? "未知原因" : clipboardError;
+            return new SelectionPayload(
+                "error",
+                "",
+                false,
+                $"检测到选区但复制未返回文本（{detail}）");
         }
 
-        string? clipboardText;
-        string? clipboardError;
-        try
-        {
-            clipboardText = ClipboardSelection.TryRead(sourceHwnd, out clipboardError);
-        }
-        catch (Exception ex)
-        {
-            clipboardText = null;
-            clipboardError = FormatException(ex);
-        }
-
-        if (!string.IsNullOrWhiteSpace(clipboardText))
-        {
-            return FromText(clipboardText);
-        }
-
-        var details = new List<string>();
-        if (uiaException is not null)
-        {
-            details.Add($"UIA: {FormatException(uiaException)}");
-        }
-
-        if (!string.IsNullOrWhiteSpace(clipboardError))
-        {
-            details.Add($"剪贴板回退: {clipboardError}");
-        }
-
-        var suffix = details.Count == 0 ? "" : $"（{string.Join("；", details)}）";
-        return new SelectionPayload(
-            "error",
-            "",
-            false,
-            $"未检测到选中文本（UIA TextPattern 和 Ctrl+C 回退均未返回内容）{suffix}");
+        // Without a UIA selection gate, do not send Ctrl+C: the focused application may copy
+        // unrelated content or leave stale clipboard text that looks like a valid selection.
+        return new SelectionPayload("error", "", false, "未检测到选中文本（UIA 未发现选区）");
     }
 
-    private static string? TryReadUiaSelection(IntPtr sourceHwnd)
+    // Returns (detected, text). `detected` is true when a UIA TextPattern exposes a non-empty
+    // selection. The actual text is then obtained via the clipboard path (Ctrl+C) to avoid
+    // calling TextPatternRange.GetText(), which crashes the process with AccessViolation on
+    // some out-of-process providers (e.g. Chromium/Electron/legacy Office).
+    private static (bool detected, string? text, string? clipboardError) TryResolveSelection(IntPtr sourceHwnd)
     {
-        for (var attempt = 0; attempt < 2; attempt++)
+        var candidates = CollectUiaCandidates(sourceHwnd);
+        foreach (var candidate in candidates)
         {
-            var text = TryReadUiaSelectionOnce(sourceHwnd);
-            if (!string.IsNullOrWhiteSpace(text) || attempt == 1)
+            if (!HasTextSelection(candidate))
             {
-                return text;
+                continue;
             }
 
-            Thread.Sleep(100);
+            try
+            {
+                var clipboardText = ClipboardSelection.TryRead(sourceHwnd, out var clipboardError);
+                if (!string.IsNullOrWhiteSpace(clipboardText))
+                {
+                    return (true, clipboardText, null);
+                }
+
+                return (true, null, clipboardError);
+            }
+            catch (Exception ex)
+            {
+                return (true, null, FormatException(ex));
+            }
         }
 
-        return null;
+        return (false, null, null);
     }
 
-    private static string? TryReadUiaSelectionOnce(IntPtr sourceHwnd)
+    private static List<AutomationElement> CollectUiaCandidates(IntPtr sourceHwnd)
     {
         var candidates = new List<AutomationElement>();
         AutomationElement? sourceRoot = null;
@@ -143,18 +144,10 @@ internal static class Program
         }
         catch (Exception)
         {
-            // Clipboard fallback can still work when UIA focus lookup is unavailable.
+            // The source window lookup above may still have produced usable candidates.
         }
 
-        foreach (var candidate in candidates)
-        {
-            if (TryReadTextPattern(candidate, out var text))
-            {
-                return text;
-            }
-        }
-
-        return null;
+        return candidates;
     }
 
     private static bool IsInSourceWindow(AutomationElement element, AutomationElement sourceRoot)
@@ -330,9 +323,12 @@ internal static class Program
         candidates.Add(candidate);
     }
 
-    private static bool TryReadTextPattern(AutomationElement element, out string? text)
+    // Detects whether `element` exposes a UIA TextPattern with a non-empty selection. This is used
+    // solely as a gate before the clipboard (Ctrl+C) path. We deliberately do NOT call
+    // TextPatternRange.GetText() here: on some out-of-process providers it crashes the process with
+    // an AccessViolationException that .NET 8 cannot catch, surfacing exit code -1073741819.
+    private static bool HasTextSelection(AutomationElement element)
     {
-        text = null;
         try
         {
             if (!element.TryGetCurrentPattern(TextPattern.Pattern, out var patternObject)
@@ -343,46 +339,7 @@ internal static class Program
             }
 
             var ranges = textPattern.GetSelection();
-            if (ranges is not { Length: > 0 })
-            {
-                return false;
-            }
-
-            var builder = new StringBuilder();
-            foreach (var range in ranges)
-            {
-                if (range is null)
-                {
-                    continue;
-                }
-
-                var remaining = MaxTextLength + 1 - builder.Length;
-                if (remaining <= 0)
-                {
-                    break;
-                }
-
-                var rangeText = range.GetText(remaining);
-                if (string.IsNullOrWhiteSpace(rangeText))
-                {
-                    continue;
-                }
-
-                if (builder.Length > 0)
-                {
-                    builder.AppendLine();
-                }
-
-                builder.Append(rangeText);
-            }
-
-            if (builder.Length == 0 || string.IsNullOrWhiteSpace(builder.ToString()))
-            {
-                return false;
-            }
-
-            text = builder.ToString();
-            return true;
+            return ranges is { Length: > 0 };
         }
         catch (Exception)
         {

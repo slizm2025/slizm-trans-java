@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 
 <?import javafx.geometry.Insets?>
+<?import javafx.scene.control.Accordion?>
 <?import javafx.scene.control.Button?>
 <?import javafx.scene.control.CheckBox?>
 <?import javafx.scene.control.ComboBox?>
@@ -10,6 +11,8 @@
 <?import javafx.scene.control.Separator?>
 <?import javafx.scene.control.TextArea?>
 <?import javafx.scene.control.TextField?>
+<?import javafx.scene.control.Tooltip?>
+<?import javafx.scene.control.TitledPane?>
 <?import javafx.scene.layout.HBox?>
 <?import javafx.scene.layout.Region?>
 <?import javafx.scene.layout.VBox?>
@@ -35,22 +38,28 @@
             <Label text="# 选中文字，按下快捷键，读懂它" styleClass="wordmark-sub"/>
         </VBox>
 
-        <!-- 接口 -->
-        <HBox>
-            <Label text="# 接口" styleClass="section-title"/>
+        <!-- 接口配置组 -->
+        <TitledPane fx:id="profilesSection" text="接口配置组" expanded="false" animated="false"
+                    maxWidth="Infinity" styleClass="settings-section">
+            <content>
+                <VBox spacing="9">
+        <HBox spacing="10" alignment="CENTER_LEFT">
+            <ComboBox fx:id="profileSelector" prefWidth="220" maxWidth="Infinity" HBox.hgrow="ALWAYS"/>
+            <Button fx:id="addProfileButton" text="新增配置组" onAction="#handleAddProfile"/>
+            <Button fx:id="deleteProfileButton" text="删除当前组" onAction="#handleDeleteProfile"/>
         </HBox>
+        <Label text="选择配置组后展开编辑；折叠状态只显示名称和当前使用标记。API Key 仅保存在安全凭据存储中。"
+               styleClass="hint" wrapText="true"/>
+        <Accordion fx:id="profileAccordion" maxWidth="Infinity"/>
         <VBox spacing="4">
-            <Label text="API 地址" styleClass="field-label"/>
-            <TextField fx:id="baseUrlField" styleClass="mono" promptText="https://api.openai.com/v1"/>
+            <Label text="新增配置默认模型" styleClass="field-label"/>
+            <TextField fx:id="defaultModelField" styleClass="mono" promptText="gpt-4o-mini"/>
         </VBox>
-        <VBox spacing="4">
-            <Label text="API Key" styleClass="field-label"/>
-            <PasswordField fx:id="apiKeyField" styleClass="mono" promptText="sk-..."/>
-        </VBox>
-        <VBox spacing="4">
-            <Label text="模型" styleClass="field-label"/>
-            <TextField fx:id="modelField" styleClass="mono" promptText="gpt-4o-mini"/>
-        </VBox>
+        <Label text="仅用于后续新增的配置组，已有配置组的模型不会被改变。"
+               styleClass="hint" wrapText="true"/>
+                </VBox>
+            </content>
+        </TitledPane>
 
         <!-- 语言 -->
         <HBox>
@@ -70,9 +79,10 @@
                styleClass="hint" wrapText="true"/>
 
         <!-- 提示词 -->
-        <HBox>
-            <Label text="# 提示词" styleClass="section-title"/>
-        </HBox>
+        <TitledPane fx:id="promptSection" text="提示词" expanded="false" animated="false"
+                    maxWidth="Infinity" styleClass="settings-section">
+            <content>
+                <VBox spacing="9">
         <HBox spacing="10" alignment="CENTER_LEFT">
             <ComboBox fx:id="promptPresetBox" prefWidth="200"/>
             <Button text="恢复默认" onAction="#handleResetPrompt"/>
@@ -80,16 +90,25 @@
         <TextArea fx:id="promptArea" styleClass="mono, prompt-area" wrapText="true" prefRowCount="7"/>
         <Label text="{source} 会被替换为源语言指令，{target} 会被替换为目标语言。编辑内置模板后会自动转为「自定义」；输出格式与防注入指令由程序自动追加，无需写在模板里。"
                styleClass="hint" wrapText="true"/>
+                </VBox>
+            </content>
+        </TitledPane>
 
         <!-- 输出内容 -->
         <HBox>
             <Label text="# 输出内容" styleClass="section-title"/>
         </HBox>
-        <VBox spacing="7">
-            <CheckBox fx:id="phoneticCheck" text="显示原文音标（IPA，单词/短语时给出）"/>
-            <CheckBox fx:id="explanationCheck" text="显示详细解释（含义、语气与常见用法）"/>
-            <CheckBox fx:id="examplesCheck" text="显示示例句子（两句例句 + 对应译文）"/>
-        </VBox>
+        <HBox fx:id="outputOptions" spacing="14" alignment="CENTER_LEFT" styleClass="output-options">
+            <CheckBox fx:id="phoneticCheck" text="音标">
+                <tooltip><Tooltip text="显示原文音标（IPA，单词或短语时给出）"/></tooltip>
+            </CheckBox>
+            <CheckBox fx:id="explanationCheck" text="详细解释">
+                <tooltip><Tooltip text="显示含义、语气与常见用法"/></tooltip>
+            </CheckBox>
+            <CheckBox fx:id="examplesCheck" text="示例句">
+                <tooltip><Tooltip text="显示两句示例句子及对应译文"/></tooltip>
+            </CheckBox>
+        </HBox>
         <Label text="全部关闭时只输出最基本的译文。" styleClass="hint" wrapText="true"/>
 
         <!-- 快捷键 -->

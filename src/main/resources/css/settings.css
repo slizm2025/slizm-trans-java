@@ -189,6 +189,85 @@
     -fx-text-fill: #1F2123;
 }
 
+/* API 配置组：标题保持紧凑，详细字段只在展开时出现 */
+.titled-pane {
+    -fx-text-fill: #C9CDD3;
+    -fx-border-color: #3A3D42;
+    -fx-border-radius: 6;
+    -fx-background-radius: 6;
+}
+
+.titled-pane > .title {
+    -fx-background-color: #26282B;
+    -fx-background-radius: 6 6 0 0;
+    -fx-padding: 8 10 8 10;
+}
+
+.titled-pane > .title:hover,
+.titled-pane:expanded > .title {
+    -fx-background-color: #303338;
+}
+
+.titled-pane > .content {
+    -fx-background-color: #232527;
+    -fx-border-color: #3A3D42;
+    -fx-padding: 11;
+}
+
+/* Top-level settings modules stay quiet when collapsed and open into the page flow. */
+.settings-section {
+    -fx-background-color: transparent;
+    -fx-border-color: #3A3D42;
+    -fx-border-radius: 6;
+    -fx-background-radius: 6;
+}
+
+.settings-section > .title {
+    -fx-background-color: #26282B;
+    -fx-background-radius: 6;
+    -fx-padding: 9 11 9 11;
+}
+
+.settings-section:expanded > .title {
+    -fx-background-radius: 6 6 0 0;
+    -fx-border-color: #F2C14E;
+    -fx-border-width: 0 0 1 0;
+}
+
+.settings-section > .title:hover {
+    -fx-background-color: #303338;
+}
+
+.settings-section > .title > .text {
+    -fx-fill: #E8E6E1;
+    -fx-font-size: 12px;
+    -fx-font-weight: bold;
+}
+
+.settings-section > .title > .arrow-button .arrow {
+    -fx-background-color: #F2C14E;
+}
+
+.settings-section > .content {
+    -fx-background-color: #1F2123;
+    -fx-border-color: #3A3D42;
+    -fx-border-width: 0 1 1 1;
+    -fx-padding: 11 12 12 12;
+}
+
+.output-options {
+    -fx-padding: 2 0 2 0;
+}
+
+.profile-editor {
+    -fx-padding: 2 0 0 0;
+}
+
+.profile-field .label {
+    -fx-font-size: 11px;
+    -fx-text-fill: #8B9098;
+}
+
 /* 复选框：勾上即点亮一盏黄灯 */
 .check-box {
     -fx-font-size: 11px;

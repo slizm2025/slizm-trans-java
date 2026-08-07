@@ -2,10 +2,13 @@ package com.slizm.trans.desktop;
 
 import com.slizm.trans.AppModel;
 import javafx.application.Platform;
+import javafx.geometry.Point2D;
+import javafx.geometry.Rectangle2D;
 import javafx.scene.control.ContextMenu;
 import javafx.scene.control.MenuItem;
 import javafx.scene.control.SeparatorMenuItem;
 import javafx.stage.PopupWindow.AnchorLocation;
+import javafx.stage.Screen;
 import javafx.stage.Stage;
 import javafx.stage.StageStyle;
 import javafx.stage.Window;
@@ -71,6 +74,7 @@ public final class Tray {
         try {
             systemTray = SystemTray.getSystemTray();
             popupMenu = createPopupMenu();
+            preparePopupOwner();
             trayIcon = new TrayIcon(createIcon(), "SlizmTrans");
             trayIcon.setImageAutoSize(true);
             trayIcon.addMouseListener(new MouseAdapter() {
@@ -138,8 +142,15 @@ public final class Tray {
         if (Platform.isFxApplicationThread()) {
             hidePopup.run();
         } else {
-            Platform.runLater(hidePopup);
+            try {
+                Platform.runLater(hidePopup);
+            } catch (IllegalStateException e) {
+                log.debug("JavaFX 已退出，跳过托盘弹窗清理: {}", e.toString());
+            }
         }
+        appModel = null;
+        systemTray = null;
+        exitHandler = Platform::exit;
     }
 
     static boolean isSecondaryClick(MouseEvent event) {
@@ -151,8 +162,16 @@ public final class Tray {
         return MENU_LABELS;
     }
 
-    static AnchorLocation popupAnchorLocation() {
-        return AnchorLocation.WINDOW_BOTTOM_RIGHT;
+    static Point2D popupPosition(double pointerX,
+                                 double pointerY,
+                                 double popupWidth,
+                                 double popupHeight,
+                                 Rectangle2D visualBounds) {
+        double maxX = Math.max(visualBounds.getMinX(), visualBounds.getMaxX() - popupWidth);
+        double maxY = Math.max(visualBounds.getMinY(), visualBounds.getMaxY() - popupHeight);
+        double x = clamp(pointerX - popupWidth, visualBounds.getMinX(), maxX);
+        double y = clamp(pointerY - popupHeight, visualBounds.getMinY(), maxY);
+        return new Point2D(x, y);
     }
 
     private static void rememberSourceWindow() {
@@ -164,7 +183,11 @@ public final class Tray {
     }
 
     private static void openMenu(int screenX, int screenY) {
-        Platform.runLater(() -> showMenuAt(screenX, screenY));
+        try {
+            Platform.runLater(() -> showMenuAt(screenX, screenY));
+        } catch (IllegalStateException e) {
+            log.debug("JavaFX 已退出，跳过托盘菜单显示: {}", e.toString());
+        }
     }
 
     private static void showMenuAt(int screenX, int screenY) {
@@ -176,17 +199,49 @@ public final class Tray {
                 popupMenu.hide();
                 return;
             }
-            Window owner = ensurePopupOwner();
+            Window owner = ensurePopupOwner(screenX, screenY);
             if (owner == null) {
                 return;
             }
-            // The tray is normally at the bottom-right of the screen. Anchor the
-            // popup's bottom-right corner to the pointer so JavaFX opens it up/left.
-            popupMenu.setAnchorLocation(popupAnchorLocation());
+            // ContextMenu cannot apply a bottom-right anchor correctly until its
+            // skin has been laid out. Show it once, then relocate it using its real size.
+            popupMenu.setAnchorLocation(AnchorLocation.WINDOW_TOP_LEFT);
             popupMenu.show(owner, screenX, screenY);
+            positionPopup(screenX, screenY);
         } catch (Exception e) {
             log.warn("弹出托盘菜单失败: {}", e.toString());
         }
+    }
+
+    /**
+     * JavaFX needs a native owner window before ContextMenu.show can create its popup.
+     * Keep the transparent utility stage on a real screen so JavaFX initializes the
+     * correct output scale even when the settings stage has never been shown.
+     */
+    private static void preparePopupOwner() {
+        Rectangle2D bounds = Screen.getPrimary().getVisualBounds();
+        Runnable prepare = () -> ensurePopupOwner(bounds.getMinX(), bounds.getMinY());
+        if (Platform.isFxApplicationThread()) {
+            prepare.run();
+            return;
+        }
+        try {
+            Platform.runLater(prepare);
+        } catch (IllegalStateException e) {
+            log.debug("JavaFX 尚未启动，延迟准备托盘弹窗 owner: {}", e.toString());
+        }
+    }
+
+    private static void positionPopup(int screenX, int screenY) {
+        Screen screen = screenAt(screenX, screenY);
+        Point2D position = popupPosition(
+                screenX,
+                screenY,
+                popupMenu.getWidth(),
+                popupMenu.getHeight(),
+                screen.getVisualBounds());
+        popupMenu.setX(position.getX());
+        popupMenu.setY(position.getY());
     }
 
     private static ContextMenu createPopupMenu() {
@@ -209,21 +264,38 @@ public final class Tray {
         return menu;
     }
 
-    private static Window ensurePopupOwner() {
+    private static Window ensurePopupOwner(double screenX, double screenY) {
         if (preferredOwnerWindow != null && preferredOwnerWindow.isShowing()) {
             return preferredOwnerWindow;
         }
-        if (popupOwnerStage == null) {
-            popupOwnerStage = new Stage(StageStyle.UTILITY);
-            popupOwnerStage.setOpacity(0);
-            popupOwnerStage.setResizable(false);
-            popupOwnerStage.setWidth(1);
-            popupOwnerStage.setHeight(1);
-            popupOwnerStage.setX(-10000);
-            popupOwnerStage.setY(-10000);
-            popupOwnerStage.show();
+        try {
+            if (popupOwnerStage == null) {
+                popupOwnerStage = new Stage(StageStyle.UTILITY);
+                popupOwnerStage.setOpacity(0);
+                popupOwnerStage.setResizable(false);
+                popupOwnerStage.setWidth(1);
+                popupOwnerStage.setHeight(1);
+            }
+            Rectangle2D visualBounds = screenAt(screenX, screenY).getVisualBounds();
+            popupOwnerStage.setX(visualBounds.getMinX());
+            popupOwnerStage.setY(visualBounds.getMinY());
+            if (!popupOwnerStage.isShowing()) {
+                popupOwnerStage.show();
+            }
+            return popupOwnerStage;
+        } catch (RuntimeException e) {
+            log.warn("创建托盘菜单 owner 失败: {}", e.toString());
+            return null;
         }
-        return popupOwnerStage;
+    }
+
+    private static Screen screenAt(double screenX, double screenY) {
+        List<Screen> screens = Screen.getScreensForRectangle(screenX, screenY, 1, 1);
+        return screens.isEmpty() ? Screen.getPrimary() : screens.get(0);
+    }
+
+    private static double clamp(double value, double min, double max) {
+        return Math.max(min, Math.min(value, max));
     }
 
     private static Image createIcon() {

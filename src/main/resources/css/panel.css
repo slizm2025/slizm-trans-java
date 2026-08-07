@@ -1,87 +1,134 @@
 /*
- * SlizmTrans 翻译悬浮面板 — Claude Code CLI 风格
+ * SlizmTrans translation panel
  *
- * 识别系统：终端深灰 · 暖白文字 · 琥珀黄强调
- * 等宽字体承载一切，黄色只给"正在发生的事"：提示符、流式光标、译文标题、主按钮。
+ * Carbon canvas, warm paper text, mint output rail, and amber live status.
+ * The output rail is the signature: it keeps attention on the translated text
+ * without turning every section into another card.
  */
 
 .panel-card {
-    -fx-background-color: #1F2123;
-    -fx-background-radius: 10;
-    -fx-border-color: #3A3D42;
+    -fx-background-color: #171A1F;
+    -fx-background-radius: 8;
+    -fx-border-color: #343942;
     -fx-border-width: 1;
-    -fx-border-radius: 10;
-    -fx-effect: dropshadow(three-pass-box, rgba(0,0,0,0.55), 14, 0, 0, 4);
-    -fx-font-family: "Cascadia Mono", "Consolas", "Microsoft YaHei UI", monospace;
+    -fx-border-radius: 8;
+    -fx-effect: dropshadow(three-pass-box, rgba(5,7,10,0.62), 22, 0.08, 0, 7);
+    -fx-font-family: "Microsoft YaHei UI";
 }
 
-/* 顶栏 */
+/* Brand rail */
+.panel-header {
+    -fx-padding: 0 0 11 0;
+    -fx-border-color: transparent transparent #2A2F37 transparent;
+    -fx-border-width: 0 0 1 0;
+}
+
 .prompt-mark {
-    -fx-font-size: 13px;
-    -fx-font-weight: bold;
-    -fx-text-fill: #F2C14E;
+    -fx-min-width: 24;
+    -fx-pref-width: 24;
+    -fx-min-height: 24;
+    -fx-pref-height: 24;
+    -fx-alignment: center;
+    -fx-font-family: "Segoe UI Variable";
+    -fx-font-size: 12px;
+    -fx-font-weight: 800;
+    -fx-text-fill: #13221B;
+    -fx-background-color: #79DCAE;
+    -fx-background-radius: 5;
 }
 
 .app-name {
-    -fx-font-size: 11px;
-    -fx-text-fill: #8B9098;
+    -fx-font-family: "Segoe UI Variable";
+    -fx-font-size: 13px;
+    -fx-font-weight: 700;
+    -fx-text-fill: #F4F1EA;
 }
 
-/* 翻译模式徽标：Aa=日常，</>=开发，✎=自定义 */
+/* Translation mode: Aa=general, </>=development, pencil=custom. */
 .mode-badge {
+    -fx-font-family: "Consolas";
     -fx-font-size: 9px;
     -fx-font-weight: bold;
-    -fx-text-fill: #F2C14E;
-    -fx-background-color: #26282B;
+    -fx-text-fill: #E6B968;
+    -fx-background-color: #22262D;
     -fx-background-radius: 4;
-    -fx-border-color: #3A3D42;
+    -fx-border-color: #3A404A;
     -fx-border-radius: 4;
-    -fx-padding: 0 6 1 6;
+    -fx-padding: 2 7 2 7;
 }
 
-
 .close-button {
-    -fx-font-size: 11px;
+    -fx-min-width: 26;
+    -fx-pref-width: 26;
+    -fx-min-height: 26;
+    -fx-pref-height: 26;
+    -fx-alignment: center;
+    -fx-font-family: "Segoe UI Variable";
+    -fx-font-size: 17px;
     -fx-background-color: transparent;
-    -fx-text-fill: #8B9098;
-    -fx-padding: 1 6 1 6;
+    -fx-background-radius: 4;
+    -fx-border-color: transparent;
+    -fx-border-radius: 4;
+    -fx-text-fill: #858C97;
+    -fx-padding: 0;
     -fx-cursor: hand;
 }
 
 .close-button:hover {
-    -fx-text-fill: #E8E6E1;
+    -fx-background-color: #2A2F37;
+    -fx-text-fill: #F4F1EA;
 }
 
-/* 栏目标题 */
+.close-button:focused {
+    -fx-border-color: #79DCAE;
+}
+
+/* Content hierarchy */
 .section-label {
+    -fx-font-family: "Segoe UI Variable";
     -fx-font-size: 10px;
-    -fx-font-weight: bold;
-    -fx-text-fill: #6E7178;
+    -fx-font-weight: 700;
+    -fx-text-fill: #7E8692;
 }
 
 .section-label-accent {
-    -fx-text-fill: #F2C14E;
+    -fx-font-size: 11px;
+    -fx-text-fill: #9BE7C3;
 }
 
 .streaming-badge {
+    -fx-font-family: "Segoe UI Variable";
     -fx-font-size: 10px;
-    -fx-text-fill: #F2C14E;
+    -fx-font-weight: 600;
+    -fx-text-fill: #E6B968;
 }
 
-/* 正文 */
+.original-section {
+    -fx-background-color: #1D2127;
+    -fx-padding: 9 12 10 12;
+}
+
+.translated-section {
+    -fx-border-color: transparent transparent transparent #79DCAE;
+    -fx-border-width: 0 0 0 2;
+    -fx-padding: 3 2 3 14;
+}
+
 .original-text {
-    -fx-font-size: 11px;
-    -fx-text-fill: #9BA0A8;
-    -fx-line-spacing: 2;
-}
-
-.translated-text {
-    -fx-font-size: 13px;
-    -fx-text-fill: #E8E6E1;
+    -fx-font-size: 12px;
+    -fx-text-fill: #A5ABB5;
     -fx-line-spacing: 3;
 }
 
-/* 滚动区：viewport 透明，滚动条做成终端里的细轨道 */
+.translated-text {
+    -fx-font-family: "Segoe UI Variable";
+    -fx-font-size: 16px;
+    -fx-font-weight: 600;
+    -fx-text-fill: #F4F1EA;
+    -fx-line-spacing: 6;
+}
+
+/* Quiet scroll rails that become visible only when they are useful. */
 .panel-scroll {
     -fx-background-color: transparent;
     -fx-background: transparent;
@@ -103,12 +150,12 @@
 }
 
 .panel-scroll .scroll-bar:vertical .thumb {
-    -fx-background-color: #43474D;
-    -fx-background-radius: 4;
+    -fx-background-color: #454B55;
+    -fx-background-radius: 3;
 }
 
 .panel-scroll .scroll-bar:vertical .thumb:hover {
-    -fx-background-color: #F2C14E;
+    -fx-background-color: #79DCAE;
 }
 
 .panel-scroll .scroll-bar .increment-button,
@@ -120,102 +167,127 @@
     -fx-shape: " ";
 }
 
-/* 语言快切 */
+/* Language controls */
+.panel-footer {
+    -fx-padding: 11 0 0 0;
+    -fx-border-color: #2A2F37 transparent transparent transparent;
+    -fx-border-width: 1 0 0 0;
+}
+
 .lang-combo {
-    -fx-background-color: #26282B;
+    -fx-background-color: #22262D;
     -fx-background-radius: 5;
-    -fx-border-color: #3A3D42;
+    -fx-border-color: #3A404A;
     -fx-border-radius: 5;
     -fx-padding: 0;
     -fx-cursor: hand;
 }
 
 .lang-combo:hover,
-.lang-combo:showing {
-    -fx-border-color: #F2C14E;
+.lang-combo:showing,
+.lang-combo:focused {
+    -fx-border-color: #79DCAE;
 }
 
 .lang-combo .list-cell {
     -fx-background-color: transparent;
-    -fx-text-fill: #C9CDD3;
+    -fx-text-fill: #CFD3DA;
     -fx-font-size: 10px;
-    -fx-padding: 2 2 2 7;
+    -fx-padding: 4 2 4 8;
 }
 
 .lang-combo .arrow-button {
     -fx-background-color: transparent;
-    -fx-padding: 0 5 0 0;
+    -fx-padding: 0 6 0 0;
 }
 
 .lang-combo .arrow {
-    -fx-background-color: #8B9098;
-    -fx-scale-x: 0.8;
-    -fx-scale-y: 0.8;
+    -fx-background-color: #8E96A2;
+    -fx-scale-x: 0.75;
+    -fx-scale-y: 0.75;
 }
 
 .combo-box-popup .list-view {
-    -fx-background-color: #26282B;
-    -fx-border-color: #3A3D42;
+    -fx-background-color: #20242A;
+    -fx-border-color: #3A404A;
     -fx-border-width: 1;
     -fx-background-radius: 6;
     -fx-border-radius: 6;
-    -fx-effect: dropshadow(three-pass-box, rgba(0,0,0,0.5), 10, 0, 0, 3);
+    -fx-effect: dropshadow(three-pass-box, rgba(5,7,10,0.58), 16, 0.05, 0, 5);
 }
 
 .combo-box-popup .list-view .list-cell {
     -fx-background-color: transparent;
-    -fx-text-fill: #C9CDD3;
+    -fx-text-fill: #CFD3DA;
     -fx-font-size: 11px;
-    -fx-padding: 5 10 5 10;
+    -fx-padding: 7 11 7 11;
 }
 
 .combo-box-popup .list-view .list-cell:filled:hover,
 .combo-box-popup .list-view .list-cell:filled:selected {
-    -fx-background-color: #F2C14E;
-    -fx-text-fill: #1F2123;
+    -fx-background-color: #79DCAE;
+    -fx-text-fill: #13221B;
 }
 
 .swap-button {
-    -fx-font-size: 12px;
+    -fx-min-width: 28;
+    -fx-pref-width: 28;
+    -fx-min-height: 27;
+    -fx-pref-height: 27;
+    -fx-font-family: "Segoe UI Variable";
+    -fx-font-size: 14px;
     -fx-background-color: transparent;
     -fx-background-radius: 5;
-    -fx-text-fill: #F2C14E;
-    -fx-border-color: #3A3D42;
+    -fx-text-fill: #9BE7C3;
+    -fx-border-color: #3A404A;
     -fx-border-radius: 5;
-    -fx-padding: 1 7 1 7;
+    -fx-padding: 0;
     -fx-cursor: hand;
 }
 
 .swap-button:hover {
-    -fx-background-color: #F2C14E;
-    -fx-text-fill: #1F2123;
-    -fx-border-color: #F2C14E;
+    -fx-background-color: #2A473A;
+    -fx-text-fill: #D9F8E8;
+    -fx-border-color: #79DCAE;
 }
 
-/* 复制按钮：面板上唯一的主操作 */
+.swap-button:focused {
+    -fx-border-color: #F4F1EA;
+}
+
 .copy-button {
+    -fx-min-width: 88;
+    -fx-pref-width: 88;
+    -fx-min-height: 28;
+    -fx-pref-height: 28;
+    -fx-font-family: "Segoe UI Variable";
     -fx-font-size: 11px;
-    -fx-background-color: #F2C14E;
+    -fx-font-weight: 700;
+    -fx-background-color: #79DCAE;
     -fx-background-radius: 5;
-    -fx-text-fill: #1F2123;
-    -fx-border-color: #F2C14E;
+    -fx-text-fill: #13221B;
+    -fx-border-color: #79DCAE;
     -fx-border-radius: 5;
-    -fx-padding: 3 12 3 12;
+    -fx-padding: 0 11 0 11;
     -fx-cursor: hand;
 }
 
 .copy-button:hover {
-    -fx-background-color: #FFD36B;
-    -fx-border-color: #FFD36B;
+    -fx-background-color: #9BE7C3;
+    -fx-border-color: #9BE7C3;
 }
 
-/* Tooltip 也保持终端风 */
+.copy-button:focused {
+    -fx-border-color: #F4F1EA;
+}
+
 .tooltip {
-    -fx-background-color: #26282B;
-    -fx-text-fill: #C9CDD3;
+    -fx-background-color: #20242A;
+    -fx-text-fill: #CFD3DA;
     -fx-font-size: 10px;
-    -fx-font-family: "Cascadia Mono", "Consolas", "Microsoft YaHei UI", monospace;
+    -fx-font-family: "Microsoft YaHei UI";
     -fx-background-radius: 4;
-    -fx-border-color: #3A3D42;
+    -fx-border-color: #3A404A;
     -fx-border-radius: 4;
+    -fx-padding: 6 8 6 8;
 }

@@ -43,7 +43,7 @@ import java.awt.Point;
 import java.util.List;
 
 /**
- * 翻译悬浮面板：Claude Code CLI 风格的深灰卡片，译文以打字机效果逐字流出，
+ * 翻译悬浮面板：以清晰的原文/译文层级呈现结果，译文以打字机效果逐字流出，
  * 底部提供源语言 ⇄ 目标语言的快捷切换。
  */
 public final class Panel {
@@ -108,14 +108,14 @@ public final class Panel {
     private static Rectangle2D screenBounds;
     private static final WindowsMouseClickObserver outsideClickObserver = new WindowsMouseClickObserver();
 
-    private static final int PANEL_WIDTH = 440;
+    private static final int PANEL_WIDTH = 480;
     // 面板整体可用的最大高度（不跨过屏幕可视区）
-    private static final int PANEL_MAX_HEIGHT = 540;
+    private static final int PANEL_MAX_HEIGHT = 600;
     // 单个文本区域理想最大高度（短文本时尽量不出现滚动条）
-    private static final int ORIGINAL_MAX_HEIGHT = 130;
-    private static final int TRANSLATED_MAX_HEIGHT = 290;
+    private static final int ORIGINAL_MAX_HEIGHT = 120;
+    private static final int TRANSLATED_MAX_HEIGHT = 330;
     // 估算的非内容区高度（顶栏+标题+语言行+内边距），用于内容高度反推 stage 高度
-    private static final int CHROME_HEIGHT_ESTIMATE = 148;
+    private static final int CHROME_HEIGHT_ESTIMATE = 176;
     // 透明 stage 四周为阴影预留的边距
     private static final int SHADOW_MARGIN = 12;
     /** 打字机节拍（毫秒）：每拍至少放出 1 个字符，积压越多放得越快。 */
@@ -304,6 +304,11 @@ public final class Panel {
         panelStage.setOpacity(0);
         panelStage.show();
         panelStage.requestFocus();
+        Platform.runLater(() -> {
+            if (panelStage.isShowing() && panelCard != null) {
+                panelCard.requestFocus();
+            }
+        });
         panelStage.sizeToScene();
 
         Screen screen = mouse == null
@@ -399,7 +404,7 @@ public final class Panel {
         translatedLabel.setText(streamShown + cursor);
 
         // 行数变化时重新分配高度；面板向上生长，底边由高度监听保持不动。
-        int lines = estimateLines(streamShown.toString(), 18, 42);
+        int lines = estimateLines(streamShown.toString(), 21, 46);
         if (lines != lastLayoutLines) {
             lastLayoutLines = lines;
             layoutForContent(currentOriginal, streamShown.toString());
@@ -440,13 +445,13 @@ public final class Panel {
      * 译文是用户真正关心的结果，分配空间时优先保障译文可见；原文超长时降为有限高度并启用滚动。
      */
     private static void layoutForContent(String originalText, String translatedText) {
-        // 行高约 22px（译文 13px 等宽 + 行间距），按每行约 18 个 CJK 字符或 42 个半角字符估算。
-        int translatedLines = estimateLines(translatedText, 18, 42);
-        int originalLines = estimateLines(originalText, 20, 46);
+        // 译文使用更大的展示字体；估算略偏保守，避免实际换行后底部内容被截断。
+        int translatedLines = estimateLines(translatedText, 21, 46);
+        int originalLines = estimateLines(originalText, 28, 58);
 
         // 理想：译文尽量完整展示，原文较次。
-        int translatedIdeal = Math.min(TRANSLATED_MAX_HEIGHT, translatedLines * 22 + 6);
-        int originalIdeal = Math.min(ORIGINAL_MAX_HEIGHT, originalLines * 20 + 6);
+        int translatedIdeal = Math.min(TRANSLATED_MAX_HEIGHT, translatedLines * 27 + 8);
+        int originalIdeal = Math.min(ORIGINAL_MAX_HEIGHT, originalLines * 21 + 6);
 
         // 受面板整体最大高度约束，必要时压缩原文给译文让位。
         int availableForContent = PANEL_MAX_HEIGHT - CHROME_HEIGHT_ESTIMATE;
@@ -645,8 +650,8 @@ public final class Panel {
         panelStage.setTitle(PANEL_WINDOW_TITLE);
         // 面板不设置 Stage 图标，图标只属于设置主窗口和系统托盘。
 
-        // 顶栏：❯ SlizmTrans [模式徽标] + 关闭
-        Label promptMark = new Label("❯");
+        // 顶栏：品牌标记 + 当前翻译模式 + 关闭
+        Label promptMark = new Label("S");
         promptMark.getStyleClass().add("prompt-mark");
         Label appTitle = new Label("SlizmTrans");
         appTitle.getStyleClass().add("app-name");
@@ -656,12 +661,14 @@ public final class Panel {
         Tooltip.install(modeBadge, modeBadgeTip);
         Region spacer = new Region();
         HBox.setHgrow(spacer, Priority.ALWAYS);
-        Button closeButton = new Button("✕");
-        closeButton.setFocusTraversable(false);
+        Button closeButton = new Button("×");
         closeButton.getStyleClass().add("close-button");
+        closeButton.setTooltip(new Tooltip("关闭"));
+        closeButton.setAccessibleText("关闭翻译弹窗");
         closeButton.setOnAction(e -> hidePanel());
-        HBox header = new HBox(6, promptMark, appTitle, modeBadge, spacer, closeButton);
+        HBox header = new HBox(8, promptMark, appTitle, modeBadge, spacer, closeButton);
         header.setAlignment(Pos.CENTER_LEFT);
+        header.getStyleClass().add("panel-header");
 
         Label originalTitle = new Label("原文");
         originalTitle.getStyleClass().add("section-label");
@@ -681,12 +688,17 @@ public final class Panel {
 
         translatedLabel = new Label();
         translatedLabel.setWrapText(true);
-        translatedLabel.setMaxWidth(PANEL_WIDTH - 40);
+        translatedLabel.setMaxWidth(PANEL_WIDTH - 70);
         translatedLabel.getStyleClass().add("translated-text");
 
         originalScroll = createScrollPane(originalLabel);
         translatedScroll = createScrollPane(translatedLabel);
+        originalScroll.getStyleClass().add("original-scroll");
+        translatedScroll.getStyleClass().add("translated-scroll");
         originalBox = new VBox(4, originalTitle, originalScroll);
+        originalBox.getStyleClass().add("original-section");
+        VBox translatedBox = new VBox(8, translatedHeader, translatedScroll);
+        translatedBox.getStyleClass().add("translated-section");
 
         // 底部：语言快切（源 ⇄ 目标） + 复制
         sourceCombo = createLanguageCombo(LanguageOptions.sources());
@@ -694,27 +706,29 @@ public final class Panel {
         sourceCombo.setTooltip(new Tooltip("原文语言"));
         targetCombo.setTooltip(new Tooltip("译文语言"));
         Button swapButton = new Button("⇄");
-        swapButton.setFocusTraversable(false);
         swapButton.getStyleClass().add("swap-button");
         swapButton.setTooltip(new Tooltip("交换源语言与目标语言"));
+        swapButton.setAccessibleText("交换源语言与目标语言");
         swapButton.setOnAction(e -> swapLanguages());
         sourceCombo.valueProperty().addListener((obs, old, val) -> onLanguagePicked(true));
         targetCombo.valueProperty().addListener((obs, old, val) -> onLanguagePicked(false));
 
         Region footerSpacer = new Region();
         HBox.setHgrow(footerSpacer, Priority.ALWAYS);
-        copyButton = new Button("复制译文");
-        copyButton.setFocusTraversable(false);
+        copyButton = new Button("⧉  复制");
         copyButton.getStyleClass().add("copy-button");
+        copyButton.setAccessibleText("复制译文");
         copyButton.setOnAction(e -> copyToClipboard(currentTranslated.isEmpty()
                 ? streamShown.toString() + streamPending : currentTranslated));
 
         HBox footer = new HBox(6, sourceCombo, swapButton, targetCombo, footerSpacer, copyButton);
         footer.setAlignment(Pos.CENTER_LEFT);
+        footer.getStyleClass().add("panel-footer");
 
-        VBox card = new VBox(7, header, originalBox, translatedHeader, translatedScroll, footer);
-        card.setPadding(new Insets(12, 14, 12, 14));
+        VBox card = new VBox(10, header, originalBox, translatedBox, footer);
+        card.setPadding(new Insets(16, 18, 14, 18));
         card.getStyleClass().add("panel-card");
+        card.setFocusTraversable(true);
         card.setMaxWidth(PANEL_WIDTH);
         panelCard = card;
 
@@ -820,7 +834,6 @@ public final class Panel {
     private static ComboBox<LanguageOption> createLanguageCombo(List<LanguageOption> catalog) {
         ComboBox<LanguageOption> combo = new ComboBox<>();
         combo.getItems().setAll(catalog);
-        combo.setFocusTraversable(false);
         combo.getStyleClass().add("lang-combo");
         combo.setCellFactory(list -> new CompactLanguageCell());
         combo.setButtonCell(new CompactLanguageCell());
@@ -932,7 +945,7 @@ public final class Panel {
         Clipboard.getSystemClipboard().setContent(content);
 
         // 给出复制成功的即时反馈，1.5 秒后恢复按钮文案。
-        copyButton.setText("已复制 ✓");
+        copyButton.setText("✓  已复制");
         if (copyFeedbackTransition != null) {
             copyFeedbackTransition.stop();
         }
@@ -946,7 +959,7 @@ public final class Panel {
             copyFeedbackTransition.stop();
         }
         if (copyButton != null) {
-            copyButton.setText("复制译文");
+            copyButton.setText("⧉  复制");
         }
     }
 }

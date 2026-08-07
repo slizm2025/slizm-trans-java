@@ -13,6 +13,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.net.URL;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public class App extends Application {
     private static final Logger log = LoggerFactory.getLogger(App.class);
@@ -21,6 +22,7 @@ public class App extends Application {
 
     private AppModel appModel;
     private Stage settingsStage;
+    private final AtomicBoolean shutdownStarted = new AtomicBoolean(false);
 
     /** 任务栏与标题栏图标：多尺寸都给，系统按 DPI 挑最合适的。 */
     private static void loadStageIcons(Stage stage) {
@@ -118,11 +120,7 @@ public class App extends Application {
 
     @Override
     public void stop() {
-        Panel.dispose();
-        if (appModel != null) {
-            appModel.shutdown();
-        }
-        Tray.dispose();
+        shutdownResources();
     }
 
     private void exitApplication() {
@@ -130,10 +128,20 @@ public class App extends Application {
             if (settingsStage != null) {
                 settingsStage.hide();
             }
-            Panel.dispose();
+            shutdownResources();
             Platform.exit();
-            System.exit(0);
         });
+    }
+
+    private void shutdownResources() {
+        if (!shutdownStarted.compareAndSet(false, true)) {
+            return;
+        }
+        if (appModel != null) {
+            appModel.shutdown();
+        }
+        Panel.dispose();
+        Tray.dispose();
     }
 
     public static void main(String[] args) {

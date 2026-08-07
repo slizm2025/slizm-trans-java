@@ -11,7 +11,7 @@ Windows 划词翻译桌面应用（JavaFX + UIA sidecar）。
 - API Key 独立存储（Windows DPAPI；非 Windows 开发环境使用本地文件）
 - OpenAI-compatible 真实翻译 API（`HttpClient` + Jackson）
 - 连接测试（`/models`）
-- 翻译控制器（取消旧请求、防止旧结果覆盖）
+- 统一翻译流程（取消旧请求、防止旧结果覆盖）
 - 系统托盘 + 浮动结果面板
 - Windows 全局热键（JNA `RegisterHotKey`）
 - C# UIA 选区侧车协议与 Java 客户端
@@ -124,7 +124,7 @@ slizm-trans-java/
 ├── pom.xml
 ├── src/main/java/com/slizm/trans/
 │   ├── AppModel.java
-│   ├── TranslationController.java
+│   ├── translation/             # 选区读取、翻译请求与结果交付流程
 │   ├── desktop/
 │   ├── infrastructure/
 │   └── model/

@@ -21,7 +21,6 @@ import javafx.scene.control.TextField;
 import javafx.scene.control.TitledPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.VBox;
-import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -286,8 +285,4 @@ class SettingsViewSmokeTest {
         }
     }
 
-    @AfterAll
-    static void tearDown() {
-        Platform.exit();
-    }
 }

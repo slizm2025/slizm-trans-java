@@ -1,6 +1,5 @@
 package com.slizm.trans;
 
-import com.slizm.trans.desktop.Panel;
 import com.slizm.trans.infrastructure.llm.ConnectionTester;
 import com.slizm.trans.infrastructure.llm.TranslationService;
 import com.slizm.trans.infrastructure.storage.SecretStore;
@@ -11,17 +10,19 @@ import com.slizm.trans.infrastructure.windows.GlobalHotkeyService;
 import com.slizm.trans.infrastructure.windows.UiaSelectionSidecarClient;
 import com.slizm.trans.model.ApiProfile;
 import com.slizm.trans.model.HotkeyConfiguration;
-import com.slizm.trans.model.SelectionResult;
 import com.slizm.trans.model.TranslationSettings;
-import javafx.application.Platform;
+import com.slizm.trans.translation.PanelTranslationView;
+import com.slizm.trans.translation.PetStatusReporter;
+import com.slizm.trans.translation.TranslationFlow;
+import com.slizm.trans.translation.TranslationHistoryRecorder;
+import com.slizm.trans.translation.TranslationServiceEngine;
+import com.slizm.trans.translation.UiaSelectionReader;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.awt.Desktop;
 import java.io.IOException;
@@ -41,13 +42,7 @@ public class AppModel {
     private final ConnectionTester connectionTester;
     private final GlobalHotkeyService hotkeyService;
     private final TranslationHistoryStore historyStore = new TranslationHistoryStore();
-    private final TranslationController translationController;
-    private final ExecutorService selectionExecutor = Executors.newSingleThreadExecutor(runnable -> {
-        Thread thread = new Thread(runnable, "slizm-selection-worker");
-        thread.setDaemon(true);
-        return thread;
-    });
-    private final AtomicBoolean selectionInFlight = new AtomicBoolean(false);
+    private final TranslationFlow translationFlow;
 
     private TranslationSettings settings;
     private String apiKey = "";
@@ -84,9 +79,18 @@ public class AppModel {
             log.warn("加载 API Key 失败: {}", e.getMessage());
             this.apiKey = "";
         }
-        this.translationController = new TranslationController(
-                new TranslationService(settings, apiKey), historyStore);
-        this.translationController.setLanguages(settings.getSourceLanguage(), settings.getTargetLanguage());
+        this.translationFlow = new TranslationFlow(
+                new UiaSelectionReader(selectionClient),
+                new TranslationServiceEngine(new TranslationService(settings, apiKey)),
+                new PanelTranslationView(),
+                new PetStatusReporter(),
+                new TranslationHistoryRecorder(historyStore),
+                Executors.newSingleThreadExecutor(runnable -> {
+                    Thread thread = new Thread(runnable, "slizm-selection-worker");
+                    thread.setDaemon(true);
+                    return thread;
+                }));
+        this.translationFlow.setLanguages(settings.getSourceLanguage(), settings.getTargetLanguage());
     }
 
     public void setSettingsVisibilityHandler(Consumer<Boolean> settingsVisibilityHandler) {
@@ -178,8 +182,8 @@ public class AppModel {
         }
         this.settings = newSettings.copy();
         this.apiKey = activeKey;
-        translationController.setService(new TranslationService(this.settings, this.apiKey));
-        translationController.setLanguages(this.settings.getSourceLanguage(), this.settings.getTargetLanguage());
+        translationFlow.setEngine(new TranslationServiceEngine(new TranslationService(this.settings, this.apiKey)));
+        translationFlow.setLanguages(this.settings.getSourceLanguage(), this.settings.getTargetLanguage());
         boolean hotkeyOk = rebindHotkey();
         log.info("设置已保存: model={}, hotkey={}, hotkeyRegistered={}",
                 settings.getModelName(), settings.getHotkey(), hotkeyOk);
@@ -190,52 +194,16 @@ public class AppModel {
     }
 
     public void translateSelection() {
-        submitSelectionRead(selectionClient.captureSourceWindow());
+        translationFlow.translateSelection();
     }
 
     /** 供托盘菜单在抢走焦点之前记录来源窗口。 */
     public long captureForegroundWindow() {
-        return selectionClient.captureSourceWindow();
+        return translationFlow.captureSourceWindow();
     }
 
     public void translateSelection(long sourceHwnd) {
-        submitSelectionRead(sourceHwnd);
-    }
-
-    private void submitSelectionRead(long sourceHwnd) {
-        if (!selectionInFlight.compareAndSet(false, true)) {
-            log.debug("已有选区读取正在进行，忽略重复触发");
-            return;
-        }
-
-        try {
-            selectionExecutor.execute(() -> {
-                try {
-                    SelectionResult selection = sourceHwnd == 0L
-                            ? selectionClient.getSelectedText()
-                            : selectionClient.getSelectedText(sourceHwnd);
-                    if (!selection.isSuccess() || !selection.hasText()) {
-                        String message = selection.getError() == null ? "未检测到选中文本" : selection.getError();
-                        showPanel("", message);
-                        return;
-                    }
-                    String text = selection.getText();
-                    if (selection.isTruncated()) {
-                        log.info("选区文本已截断，长度={}", text.length());
-                    }
-                    translationController.translate(text);
-                } catch (Exception e) {
-                    log.warn("读取选区失败: {}", e.toString());
-                    showPanel("", "读取选区失败: " + e.getMessage());
-                } finally {
-                    selectionInFlight.set(false);
-                }
-            });
-        } catch (RuntimeException e) {
-            selectionInFlight.set(false);
-            log.warn("提交选区读取任务失败: {}", e.toString());
-            showPanel("", "读取选区失败: " + e.getMessage());
-        }
+        translationFlow.translateSelection(sourceHwnd);
     }
 
     /**
@@ -250,15 +218,15 @@ public class AppModel {
             updated.validate();
             settingsStore.save(updated);
             this.settings = updated;
-            translationController.setService(new TranslationService(this.settings, this.apiKey));
-            translationController.setLanguages(sourceLanguage, targetLanguage);
+            translationFlow.setEngine(new TranslationServiceEngine(new TranslationService(this.settings, this.apiKey)));
+            translationFlow.setLanguages(sourceLanguage, targetLanguage);
             log.info("语言已快捷切换: {} -> {}", sourceLanguage, targetLanguage);
             if (retranslateText != null && !retranslateText.isBlank()) {
-                translationController.translate(retranslateText);
+                translationFlow.translateText(retranslateText);
             }
         } catch (Exception e) {
             log.warn("快捷切换语言失败: {}", e.toString());
-            showPanel("", "切换语言失败: " + e.getMessage());
+            translationFlow.showMessage("", "切换语言失败: " + e.getMessage());
         }
     }
 
@@ -316,18 +284,9 @@ public class AppModel {
     }
 
     public void shutdown() {
-        translationController.cancelCurrentRequest();
+        translationFlow.close();
         hotkeyService.unregister();
-        selectionExecutor.shutdownNow();
         historyStore.shutdown();
-    }
-
-    private void showPanel(String original, String translated) {
-        if (Platform.isFxApplicationThread()) {
-            Panel.show(original, translated);
-        } else {
-            Platform.runLater(() -> Panel.show(original, translated));
-        }
     }
 
     private static String resolveApiKey(Map<String, String> storedKeys, TranslationSettings settings) {

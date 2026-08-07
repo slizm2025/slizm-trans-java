@@ -1,12 +1,23 @@
 param(
     [string]$JavaHome = $env:JAVA_HOME,
     [string]$SignCert = "",
-    [string]$OutputDir = "dist"
+    [string]$OutputDir = "dist",
+    [switch]$SkipTests
 )
 
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
 Set-Location $Root
+
+[xml]$Pom = Get-Content (Join-Path $Root "pom.xml")
+$ProjectVersion = [string]$Pom.project.version
+if ([string]::IsNullOrWhiteSpace($ProjectVersion)) {
+    throw "Unable to read project version from pom.xml"
+}
+$JpackageVersion = ($ProjectVersion -replace "[^0-9.]", "").Trim(".")
+if ([string]::IsNullOrWhiteSpace($JpackageVersion)) {
+    throw "Project version '$ProjectVersion' is not valid for jpackage"
+}
 
 $MavenCommand = Get-Command mvn -ErrorAction SilentlyContinue
 if ($MavenCommand) {
@@ -35,7 +46,11 @@ if (-not $env:DOTNET_ROOT) {
 }
 
 Write-Host "==> Building Java app"
-& $MavenPath -q clean package -DskipTests
+$MavenArgs = @("-q", "clean", "package")
+if ($SkipTests) {
+    $MavenArgs += "-DskipTests"
+}
+& $MavenPath @MavenArgs
 if ($LASTEXITCODE -ne 0) {
     throw "Maven build failed with exit code $LASTEXITCODE"
 }
@@ -67,7 +82,11 @@ Remove-Item -Recurse -Force $AppImageDir -ErrorAction SilentlyContinue
 Remove-Item -Recurse -Force $InputDir -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path $InputDir | Out-Null
 
-Copy-Item "target/slizm-trans-java-0.1.0.jar" (Join-Path $InputDir "slizm-trans-java.jar")
+$JarPath = Join-Path $Root "target/slizm-trans-java-$ProjectVersion.jar"
+if (-not (Test-Path $JarPath -PathType Leaf)) {
+    throw "Packaged Java artifact not found: $JarPath"
+}
+Copy-Item $JarPath (Join-Path $InputDir "slizm-trans-java.jar")
 $RuntimeLibDir = "target/lib"
 if (-not (Test-Path $RuntimeLibDir)) {
     throw "Runtime dependency directory not found: $RuntimeLibDir"
@@ -97,7 +116,7 @@ if (-not (Test-Path $Jpackage)) {
 $JpackageArgs = @(
     "--type", "msi",
     "--name", "SlizmTrans",
-    "--app-version", "0.1.0",
+    "--app-version", $JpackageVersion,
     "--input", $InputDir,
     "--main-jar", "slizm-trans-java.jar",
     "--main-class", "com.slizm.trans.desktop.Main",
@@ -126,4 +145,8 @@ if ($SignCert) {
 if ($LASTEXITCODE -ne 0) {
     throw "jpackage failed with exit code $LASTEXITCODE"
 }
-Write-Host "==> Package complete in $OutputDir"
+$MsiPath = Join-Path $OutputDir "SlizmTrans-$JpackageVersion.msi"
+if (-not (Test-Path $MsiPath -PathType Leaf)) {
+    throw "MSI artifact not found: $MsiPath"
+}
+Write-Host "==> Package complete in $MsiPath"

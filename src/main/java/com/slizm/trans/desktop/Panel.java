@@ -703,6 +703,8 @@ public final class Panel {
         // 底部：语言快切（源 ⇄ 目标） + 复制
         sourceCombo = createLanguageCombo(LanguageOptions.sources());
         targetCombo = createLanguageCombo(LanguageOptions.targets());
+        sourceCombo.setId("source-language-combo");
+        targetCombo.setId("target-language-combo");
         sourceCombo.setTooltip(new Tooltip("原文语言"));
         targetCombo.setTooltip(new Tooltip("译文语言"));
         Button swapButton = new Button("⇄");

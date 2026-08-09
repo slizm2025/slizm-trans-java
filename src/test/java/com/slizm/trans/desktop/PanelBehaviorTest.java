@@ -1,9 +1,11 @@
 package com.slizm.trans.desktop;
 
+import com.slizm.trans.model.LanguageOption;
 import javafx.application.Platform;
 import javafx.scene.Node;
 import javafx.scene.Scene;
 import javafx.scene.control.Button;
+import javafx.scene.control.ComboBox;
 import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
 import javafx.scene.input.MouseButton;
@@ -18,9 +20,10 @@ import org.junit.jupiter.api.Test;
 import java.lang.reflect.Field;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import java.util.function.BooleanSupplier;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -55,7 +58,10 @@ class PanelBehaviorTest {
     void closePanel() throws Exception {
         runOnFx(Panel::dispose);
         await(() -> !isPanelShowing(), "面板关闭超时");
-        runOnFx(() -> Panel.setDesktopClickObservationEnabled(true));
+        runOnFx(() -> {
+            Panel.setLanguageBridge(null);
+            Panel.setDesktopClickObservationEnabled(true);
+        });
     }
 
     @Test
@@ -158,6 +164,67 @@ class PanelBehaviorTest {
             scrollPane.fireEvent(mousePressed(10));
         });
         assertTrue(isPanelShowing(), "面板内部交互不应触发关闭");
+    }
+
+    @Test
+    void swappingLanguagesRetranslatesCurrentOriginalText() throws Exception {
+        AtomicReference<LanguageChange> change = installLanguageBridge("en", "zh-Hans");
+        runOnFx(() -> Panel.show("hello", "你好"));
+        await(PanelBehaviorTest::isPanelShowing, "面板显示超时");
+
+        runOnFx(() -> ((Button) scene().lookup(".swap-button")).fire());
+
+        assertEquals(new LanguageChange("zh-Hans", "en", "hello"), change.get());
+    }
+
+    @Test
+    void pickingTargetLanguageRetranslatesCurrentOriginalText() throws Exception {
+        AtomicReference<LanguageChange> change = installLanguageBridge("en", "zh-Hans");
+        runOnFx(() -> Panel.show("hello", "你好"));
+        await(PanelBehaviorTest::isPanelShowing, "面板显示超时");
+
+        runOnFx(() -> {
+            @SuppressWarnings("unchecked")
+            ComboBox<LanguageOption> target = (ComboBox<LanguageOption>) scene()
+                    .lookup("#target-language-combo");
+            target.getSelectionModel().select(
+                    target.getItems().stream()
+                            .filter(option -> "ja".equals(option.code()))
+                            .findFirst()
+                            .orElseThrow());
+        });
+
+        assertEquals(new LanguageChange("en", "ja", "hello"), change.get());
+    }
+
+    private static AtomicReference<LanguageChange> installLanguageBridge(String source, String target)
+            throws Exception {
+        AtomicReference<LanguageChange> change = new AtomicReference<>();
+        runOnFx(() -> Panel.setLanguageBridge(new Panel.LanguageBridge() {
+            @Override
+            public String sourceLanguage() {
+                return source;
+            }
+
+            @Override
+            public String targetLanguage() {
+                return target;
+            }
+
+            @Override
+            public String promptPresetId() {
+                return "general";
+            }
+
+            @Override
+            public void languagesChanged(String newSource, String newTarget, String retranslateText) {
+                change.set(new LanguageChange(newSource, newTarget, retranslateText));
+            }
+        }));
+        return change;
+    }
+
+    private record LanguageChange(String source, String target, String retranslateText) {
     }
 
     private static MouseEvent mousePressed(double coordinate) {

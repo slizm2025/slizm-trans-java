@@ -64,6 +64,15 @@ public class AppModel {
                     UiaSelectionSidecarClient selectionClient,
                     ConnectionTester connectionTester,
                     GlobalHotkeyService hotkeyService) {
+        this(settingsStore, secretStore, selectionClient, connectionTester, hotkeyService, null);
+    }
+
+    AppModel(SettingsStore settingsStore,
+             SecretStore secretStore,
+             UiaSelectionSidecarClient selectionClient,
+             ConnectionTester connectionTester,
+             GlobalHotkeyService hotkeyService,
+             TranslationFlow translationFlowOverride) {
         this.settingsStore = settingsStore;
         this.secretStore = secretStore;
         this.selectionClient = selectionClient;
@@ -79,17 +88,19 @@ public class AppModel {
             log.warn("加载 API Key 失败: {}", e.getMessage());
             this.apiKey = "";
         }
-        this.translationFlow = new TranslationFlow(
-                new UiaSelectionReader(selectionClient),
-                new TranslationServiceEngine(new TranslationService(settings, apiKey)),
-                new PanelTranslationView(),
-                new PetStatusReporter(),
-                new TranslationHistoryRecorder(historyStore),
-                Executors.newSingleThreadExecutor(runnable -> {
-                    Thread thread = new Thread(runnable, "slizm-selection-worker");
-                    thread.setDaemon(true);
-                    return thread;
-                }));
+        this.translationFlow = translationFlowOverride == null
+                ? new TranslationFlow(
+                        new UiaSelectionReader(selectionClient),
+                        new TranslationServiceEngine(new TranslationService(settings, apiKey)),
+                        new PanelTranslationView(),
+                        new PetStatusReporter(),
+                        new TranslationHistoryRecorder(historyStore),
+                        Executors.newSingleThreadExecutor(runnable -> {
+                            Thread thread = new Thread(runnable, "slizm-selection-worker");
+                            thread.setDaemon(true);
+                            return thread;
+                        }))
+                : translationFlowOverride;
         this.translationFlow.setLanguages(settings.getSourceLanguage(), settings.getTargetLanguage());
     }
 

@@ -44,6 +44,8 @@ Windows 原生取词回归测试（需要 .NET 10 SDK，不读写系统剪贴板
 dotnet run --project native/UiaSelection.RegressionTests -c Release
 ```
 
+发布侧车后，可在交互式 Windows 桌面运行 `pwsh -STA -File scripts/test-readonly-selection.ps1 -Sidecar <UiaSelection.exe 路径>`。测试临时打开一个文本框，锁住但不修改剪贴板，验证侧车仍能读到准确选区。
+
 运行（开发）：
 
 ```bash
@@ -82,7 +84,7 @@ dotnet publish -c Release -r win-x64 --self-contained true -p:PublishSingleFile=
 
 1. 通过快捷键触发时先记录源窗口句柄，并将其传给侧车；
 2. 在源窗口、当前焦点元素及其父级中查找 UI Automation `TextPattern`；
-3. 对浏览器、Office、Electron、PDF 查看器和终端等 UIA 支持不完整的应用，回退到复制快捷键并读取 Windows 剪贴板；
+3. 仅在剪贴板能完整备份时才模拟复制；遇到 OLE 私有格式、不可还原的句柄或剪贴板被占用时，不发送复制快捷键，而在隔离进程中通过 UIA 直接读取原窗口选区。若控件不提供可读选区，则保留剪贴板并报告原因；
 4. 普通窗口发送 `Ctrl+C`，Windows Terminal/Cascadia/Console 窗口发送 `Ctrl+Shift+C`。
 
 管理员权限窗口、密码框、受保护或扫描 PDF、没有复制能力的画布，以及被 UIPI 阻止输入注入的窗口仍可能无法读取。侧车不会把 `ValuePattern` 的整个控件值或 `Name` 标签误当成选中文本。

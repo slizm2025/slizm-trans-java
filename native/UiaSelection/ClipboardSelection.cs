@@ -25,8 +25,7 @@ internal static class ClipboardSelection
     private const int PollMilliseconds = 5;
     private const int ForegroundTimeoutMilliseconds = 500;
     private const int ModifierTimeoutMilliseconds = 1500;
-    // Ctrl+C 后 800ms 内剪贴板仍未更新基本不会再成功；过长的等待只是拖慢响应。
-    private const int TimeoutMilliseconds = 800;
+    private const int TimeoutMilliseconds = 1500;
 
     // 快照/还原覆盖的格式集合。字节级原样回放，不需要理解各格式内部结构。
     // 注册格式（HTML/PNG）在首次使用时解析；CF_BITMAP(2) 是 GDI 句柄格式，
@@ -51,8 +50,9 @@ internal static class ClipboardSelection
         }
     }
 
-    public static string? TryRead(IntPtr sourceHwnd, out string? error)
+    public static string? TryRead(IntPtr sourceHwnd, out string? error, out IntPtr readOnlyWindow)
     {
+        readOnlyWindow = IntPtr.Zero;
         error = null;
         if (!OperatingSystem.IsWindows())
         {
@@ -80,10 +80,16 @@ internal static class ClipboardSelection
         }
 
         GetWindowThreadProcessId(targetHwnd, out var targetPid);
-        var snapshot = TrySnapshotClipboard(out var sequence);
-        if (targetPid == 0 || snapshot == null || sequence == 0)
+        if (targetPid == 0)
         {
-            error = "无法确认源窗口或备份剪贴板";
+            error = "无法确认源窗口进程";
+            return null;
+        }
+        var snapshot = TrySnapshotClipboard(out var sequence, out error);
+        if (snapshot == null || sequence == 0)
+        {
+            error ??= "无法读取剪贴板序列号";
+            readOnlyWindow = targetHwnd;
             return null;
         }
 
@@ -252,11 +258,13 @@ internal static class ClipboardSelection
     /// 对快照格式集合内的剪贴板内容做字节级快照。要求剪贴板未被打开（内部自开自关）。
     /// 返回 null 表示无法完整备份；仅当剪贴板确实为空时才返回空列表。
     /// </summary>
-    private static List<KeyValuePair<uint, byte[]>>? TrySnapshotClipboard(out uint sequence)
+    private static List<KeyValuePair<uint, byte[]>>? TrySnapshotClipboard(out uint sequence, out string? error)
     {
         sequence = 0;
+        error = null;
         if (!OpenClipboard(IntPtr.Zero))
         {
+            error = $"无法打开剪贴板（Win32 {Marshal.GetLastPInvokeError()}）";
             return null;
         }
 
@@ -265,10 +273,22 @@ internal static class ClipboardSelection
             var entries = CaptureFormats(EnumerateOpenFormats(), SnapshotFormats, format => {
                 var handle = GetClipboardData(format);
                 return handle == IntPtr.Zero ? null : ReadGlobalBytes(handle);
-            });
+            }, out var refused);
+            if (entries == null)
+            {
+                var name = new StringBuilder(256);
+                GetClipboardFormatNameW(refused, name, name.Capacity);
+                error = $"剪贴板格式 {refused} {name} " + (SnapshotFormats.Contains(refused)
+                    ? "数据不可读" : "不能保证跨所有者还原");
+            }
 
             sequence = GetClipboardSequenceNumber();
             return entries;
+        }
+        catch (Win32Exception ex)
+        {
+            error = $"枚举剪贴板格式失败（Win32 {ex.NativeErrorCode}）";
+            return null;
         }
         finally
         {
@@ -286,13 +306,25 @@ internal static class ClipboardSelection
     }
 
     internal static List<KeyValuePair<uint, byte[]>>? CaptureFormats(IEnumerable<uint> formats,
-        uint[] supported, Func<uint, byte[]?> read)
+        uint[] supported, Func<uint, byte[]?> read, out uint refused)
     {
+        refused = 0;
         var entries = new List<KeyValuePair<uint, byte[]>>();
-        foreach (var format in formats)
+        // Inspect all IDs before asking an OLE owner to render any payload.
+        var offered = formats.ToArray();
+        foreach (var format in offered)
         {
-            if (!supported.Contains(format) || read(format) is not { Length: > 0 } bytes)
+            if (supported.Contains(format)) continue;
+            refused = format;
+            return null;
+        }
+        foreach (var format in offered)
+        {
+            if (read(format) is not { Length: > 0 } bytes)
+            {
+                refused = format;
                 return null;
+            }
             entries.Add(new(format, bytes));
         }
         return entries;
@@ -419,6 +451,8 @@ internal static class ClipboardSelection
     [DllImport("user32.dll", SetLastError = true)]
     private static extern IntPtr GetForegroundWindow();
 
+    internal static IntPtr ForegroundWindow() => GetForegroundWindow();
+
     [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     private static extern IntPtr CreateWindowExW(uint exStyle, string className, string name, uint style,
         int x, int y, int width, int height, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr param);
@@ -455,6 +489,9 @@ internal static class ClipboardSelection
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern uint EnumClipboardFormats(uint format);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int GetClipboardFormatNameW(uint format, StringBuilder name, int capacity);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern IntPtr GlobalAlloc(uint uFlags, UIntPtr dwBytes);

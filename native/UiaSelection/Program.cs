@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Diagnostics;
 using System.IO;
 using System.Text;
 using System.Text.Json;
@@ -36,7 +37,12 @@ internal static class Program
             }
 
             var options = ParseOptions(args);
-            var result = ReadSelection(options.SourceHwnd, options.AllowClipboardFallback, options.ClipboardOnly);
+            bool readOnly = HasFlag(args, "--uia-text-only");
+            // Bound the child's lifetime even when the host cancels and kills the parent.
+            using var watchdog = readOnly ? new Timer(_ => Environment.Exit(3), null, 2400, Timeout.Infinite) : null;
+            var result = readOnly
+                ? ReadTextOnly(options.SourceHwnd)
+                : ReadSelection(options.SourceHwnd, options.AllowClipboardFallback, options.ClipboardOnly);
             Console.Out.Write(JsonSerializer.Serialize(result));
             return result.Status.Equals("success", StringComparison.OrdinalIgnoreCase) ? 0 : 2;
         }
@@ -253,7 +259,14 @@ internal static class Program
         string? clipboardError;
         try
         {
-            text = ClipboardSelection.TryRead(sourceHwnd, out clipboardError);
+            text = ClipboardSelection.TryRead(sourceHwnd, out clipboardError, out var readOnlyWindow);
+            if (readOnlyWindow != IntPtr.Zero)
+            {
+                var backupReason = clipboardError;
+                var direct = ReadTextInWorker(readOnlyWindow);
+                if (direct.Status == "success") return direct;
+                clipboardError = $"{backupReason}；未发送复制快捷键；{direct.Error}";
+            }
         }
         catch (Exception ex)
         {
@@ -271,6 +284,71 @@ internal static class Program
             ? $"检测到选区但复制未返回文本（{detail}）"
             : $"剪贴板复制未返回文本（{detail}）";
         return new SelectionPayload("error", "", false, message, gate, windowClass, processName);
+    }
+
+    private static SelectionPayload ReadTextInWorker(IntPtr hwnd)
+    {
+        SelectionPayload Failure(string reason) => new("error", "", false, reason, "none", null, null);
+        // A defective UIA provider can crash GetText. Never run it in the persistent daemon.
+        var start = new ProcessStartInfo(Environment.ProcessPath!) {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true,
+            StandardOutputEncoding = Encoding.UTF8
+        };
+        start.ArgumentList.Add("--uia-text-only");
+        start.ArgumentList.Add($"--hwnd={hwnd.ToInt64()}");
+        using var worker = Process.Start(start);
+        if (worker == null) return Failure("无法启动 UIA 只读进程");
+        var output = worker.StandardOutput.ReadToEndAsync();
+        if (!worker.WaitForExit(2000))
+        {
+            worker.Kill();
+            return Failure("UIA 只读取词超时");
+        }
+        if (worker.ExitCode is not (0 or 2)) return Failure($"UIA 只读进程退出：{worker.ExitCode}");
+        return JsonSerializer.Deserialize<SelectionPayload>(output.GetAwaiter().GetResult())
+            ?? Failure("UIA 只读进程无结果");
+    }
+
+    private static SelectionPayload ReadTextOnly(IntPtr hwnd)
+    {
+        var (windowClass, processName) = WindowIdentity.Describe(hwnd);
+        SelectionPayload Result(string? text) => FromText(text, "uia", windowClass, processName);
+        if (hwnd == IntPtr.Zero || ClipboardSelection.ForegroundWindow() != hwnd) return Result(null);
+        var candidates = CollectUiaCandidates(hwnd, out var root);
+        if (root == null) return Result(null);
+        string? Read(IEnumerable<AutomationElement> elements)
+        {
+            foreach (var element in elements)
+            {
+                try
+                {
+                    if (!IsInSourceWindow(element, root) || element.Current.IsPassword ||
+                        !element.TryGetCurrentPattern(TextPattern.Pattern, out var pattern) ||
+                        pattern is not TextPattern tp || tp.SupportedTextSelection == SupportedTextSelection.None) continue;
+                    var value = new StringBuilder();
+                    foreach (var range in tp.GetSelection())
+                    {
+                        if (range.CompareEndpoints(TextPatternRangeEndpoint.Start, range, TextPatternRangeEndpoint.End) >= 0) continue;
+                        var part = range.GetText(MaxTextLength + 1 - value.Length);
+                        if (string.IsNullOrEmpty(part)) continue;
+                        if (value.Length > 0) value.Append('\n');
+                        value.Append(part);
+                        if (value.Length > MaxTextLength) break;
+                    }
+                    if (!string.IsNullOrWhiteSpace(value.ToString())) return value.ToString();
+                }
+                catch (Exception) { /* Probe the next provider. */ }
+            }
+            return null;
+        }
+        var selected = Read(candidates);
+        if (selected == null)
+        {
+            candidates.Clear();
+            AddTextDescendants(candidates, root);
+            selected = Read(candidates);
+        }
+        return Result(ClipboardSelection.ForegroundWindow() == hwnd ? selected : null);
     }
 
     private static bool HasAnyUiaSelection(IntPtr sourceHwnd)

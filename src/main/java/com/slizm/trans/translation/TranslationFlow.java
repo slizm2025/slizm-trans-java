@@ -403,6 +403,7 @@ public final class TranslationFlow implements AutoCloseable {
         synchronized (requestLock) {
             if (!closed && operation == operationCounter) {
                 invalidateOperationLocked();
+                log.warn("选区读取失败: {}", message);
                 view.show("", message);
             }
         }

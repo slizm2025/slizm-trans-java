@@ -18,6 +18,40 @@ class TranslationSettingsStoreTest {
     Path tempDir;
 
     @Test
+    void roundTripIndependentHotkeys() throws Exception {
+        SettingsStore store = new SettingsStore(tempDir.resolve("double-alt.json"));
+        TranslationSettings settings = TranslationSettings.defaults();
+        assertFalse(settings.isDoubleAltEnabled());
+        settings.setHotkey("CTRL+SHIFT+T");
+        settings.setDoubleAltEnabled(true);
+        assertEquals(settings, settings.copy());
+        store.save(settings);
+        TranslationSettings loaded = store.load();
+        assertEquals("CTRL+SHIFT+T", loaded.getHotkey());
+        assertTrue(loaded.isDoubleAltEnabled());
+        loaded.setDoubleAltEnabled(false);
+        store.save(loaded);
+        assertFalse(store.load().isDoubleAltEnabled());
+        assertEquals("CTRL+SHIFT+T", store.load().getHotkey());
+        assertFalse(settings.equals(loaded));
+    }
+
+    @Test
+    void migratesLegacyDoubleAltWithoutOverridingExplicitOption() throws Exception {
+        Path file = tempDir.resolve("legacy-alt.json");
+        SettingsStore store = new SettingsStore(file);
+        Files.writeString(file, "{\"hotkey\":\"ALT+ALT\"}");
+        TranslationSettings migrated = store.load();
+        assertEquals("ALT+D", migrated.getHotkey());
+        assertTrue(migrated.isDoubleAltEnabled());
+        store.save(migrated);
+        assertTrue(store.load().isDoubleAltEnabled());
+        Files.writeString(file, "{\"hotkey\":\"alt + alt\",\"doubleAltEnabled\":false}");
+        assertFalse(store.load().isDoubleAltEnabled());
+        assertEquals("ALT+D", store.load().getHotkey());
+    }
+
+    @Test
     void roundTripSettings() throws Exception {
         Path file = tempDir.resolve("settings.json");
         SettingsStore store = new SettingsStore(file);
@@ -63,6 +97,72 @@ class TranslationSettingsStoreTest {
         assertTrue(loaded.isShowPhonetic());
         assertFalse(loaded.isShowExplanation());
         assertTrue(loaded.isShowExamples());
+    }
+
+    @Test
+    void roundTripSelectionSettings() throws Exception {
+        Path file = tempDir.resolve("settings.json");
+        SettingsStore store = new SettingsStore(file);
+
+        TranslationSettings settings = TranslationSettings.defaults();
+        settings.setClipboardFallbackOnUiaMiss(true);
+        settings.setSelectionHttpEnabled(true);
+        settings.setSelectionHttpPort(62222);
+        settings.setSelectionHttpToken("my-token");
+        store.save(settings);
+
+        TranslationSettings loaded = store.load();
+        assertTrue(loaded.isClipboardFallbackOnUiaMiss());
+        assertTrue(loaded.isSelectionHttpEnabled());
+        assertEquals(62222, loaded.getSelectionHttpPort());
+        assertEquals("my-token", loaded.getSelectionHttpToken());
+
+        // 关闭与默认端口同样可回读。
+        TranslationSettings disabled = TranslationSettings.defaults();
+        disabled.setSelectionHttpEnabled(false);
+        disabled.setSelectionHttpToken("");
+        store.save(disabled);
+        TranslationSettings loadedDisabled = store.load();
+        assertFalse(loadedDisabled.isSelectionHttpEnabled());
+        assertEquals("", loadedDisabled.getSelectionHttpToken());
+    }
+
+    @Test
+    void legacySettingsFileGetsSelectionDefaults() throws Exception {
+        Path file = tempDir.resolve("settings.json");
+        Files.writeString(file, """
+                {
+                  "baseURL": "https://api.openai.com/v1",
+                  "modelName": "gpt-4o-mini",
+                  "targetLanguage": "zh-Hans",
+                  "sourceLanguage": "auto",
+                  "hotkey": "ALT+D"
+                }
+                """);
+        SettingsStore store = new SettingsStore(file);
+
+        TranslationSettings loaded = store.load();
+
+        // 老配置文件缺取词字段：兜底默认关，HTTP 入口默认开在默认端口。
+        assertFalse(loaded.isClipboardFallbackOnUiaMiss());
+        assertTrue(loaded.isSelectionHttpEnabled());
+        assertEquals(62107, loaded.getSelectionHttpPort());
+    }
+
+    @Test
+    void invalidSelectionHttpPortFailsValidation() {
+        TranslationSettings settings = TranslationSettings.defaults();
+        settings.setSelectionHttpPort(0);
+
+        assertThrows(IllegalArgumentException.class, settings::validate);
+
+        settings.setSelectionHttpPort(70000);
+        assertThrows(IllegalArgumentException.class, settings::validate);
+
+        // 关闭时不校验端口（端口字段可以是任意占位值）。
+        settings.setSelectionHttpEnabled(false);
+        settings.setSelectionHttpPort(0);
+        settings.validate();
     }
 
     @Test

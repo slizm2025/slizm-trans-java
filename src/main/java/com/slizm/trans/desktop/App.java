@@ -103,6 +103,8 @@ public class App extends Application {
             });
 
             Tray.init(appModel, this::exitApplication, primaryStage);
+            // 启动阶段预建悬浮面板舞台，把首次划词的 Stage 初始化延迟提前消化。
+            Panel.prepare();
             appModel.start();
             // 已配置过 API Key 时静默启动到托盘；仅首次运行（未配置）才弹出设置窗口引导配置。
             boolean needsSetup = appModel.getApiKey() == null || appModel.getApiKey().isBlank();
@@ -137,11 +139,25 @@ public class App extends Application {
         if (!shutdownStarted.compareAndSet(false, true)) {
             return;
         }
-        if (appModel != null) {
-            appModel.shutdown();
+        // 每个清理步骤独立容错：前一环抛异常不能阻断后面的释放，
+        // 否则托盘图标、热键钩子、侧车进程都会漏掉。
+        try {
+            if (appModel != null) {
+                appModel.shutdown();
+            }
+        } catch (Exception e) {
+            log.warn("关闭应用模型失败: {}", e.toString());
         }
-        Panel.dispose();
-        Tray.dispose();
+        try {
+            Panel.dispose();
+        } catch (Exception e) {
+            log.warn("销毁悬浮面板失败: {}", e.toString());
+        }
+        try {
+            Tray.dispose();
+        } catch (Exception e) {
+            log.warn("销毁托盘失败: {}", e.toString());
+        }
     }
 
     public static void main(String[] args) {

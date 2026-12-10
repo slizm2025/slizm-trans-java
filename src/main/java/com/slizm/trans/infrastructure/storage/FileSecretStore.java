@@ -3,8 +3,6 @@ package com.slizm.trans.infrastructure.storage;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
-import java.nio.file.StandardOpenOption;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -12,6 +10,11 @@ import java.util.Map;
 /**
  * Development-only secret store for non-Windows platforms.
  * Windows production path uses {@link WindowsDpapiSecretStore}.
+ *
+ * <p><b>安全提示</b>：这里只是 base64，不是加密——任何能读到
+ * {@code ~/.slizmtrans/api-key.dat} 的进程都能还原出明文 API Key。
+ * 仅用于非 Windows 的开发/测试环境；若将来要跨平台发布，必须换成
+ * 系统密钥环（Keychain / libsecret / SecretService）。</p>
  */
 public class FileSecretStore implements SecretStore {
     private final Path secretPath;
@@ -35,12 +38,8 @@ public class FileSecretStore implements SecretStore {
 
     @Override
     public void saveApiKeys(Map<String, String> apiKeys) throws Exception {
-        Files.createDirectories(secretPath.getParent());
         byte[] payload = ApiKeyPayload.encode(apiKeys);
         String encoded = Base64.getEncoder().encodeToString(payload);
-        Path temp = secretPath.resolveSibling(secretPath.getFileName() + ".tmp");
-        Files.writeString(temp, encoded, StandardCharsets.UTF_8,
-                StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
-        Files.move(temp, secretPath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        AtomicFileWrites.write(secretPath, temp -> Files.writeString(temp, encoded, StandardCharsets.UTF_8));
     }
 }

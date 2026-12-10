@@ -12,6 +12,8 @@ dist-*/
 native/UiaSelection/bin/
 native/UiaSelection/obj/
 native/UiaSelection/publish/
+native/UiaSelection.RegressionTests/bin/
+native/UiaSelection.RegressionTests/obj/
 
 # AI 工具会话文件
 .zcode/

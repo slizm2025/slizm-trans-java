@@ -28,6 +28,7 @@ public class TranslationSettings {
     private String targetLanguage;
     private String sourceLanguage;
     private String hotkey;
+    private boolean doubleAltEnabled;
     private List<ApiProfile> apiProfiles = new ArrayList<>();
     private String activeApiProfileId;
     // 提示词：内置预设 id（general/dev）或 custom；自定义正文单独保存，切回内置也不丢。
@@ -37,6 +38,16 @@ public class TranslationSettings {
     private boolean showPhonetic;
     private boolean showExplanation;
     private boolean showExamples;
+
+    // 取词选项：UIA 门控未发现选区时允许 Ctrl+C 剪贴板兜底（默认关闭，保守起步；
+    // 配合按窗口类学习的策略记忆，见 SelectionStrategyMemory）。
+    private boolean clipboardFallbackOnUiaMiss;
+    // 本地 HTTP 选词入口：外部程序（SnipDo 等）POST 选中文本到 127.0.0.1。
+    // 只绑回环地址，不外发数据，默认开启以支持划词工具开箱即用。
+    private boolean selectionHttpEnabled = true;
+    private int selectionHttpPort = 62107;
+    /** 可选访问令牌：非空时要求请求头 X-Slizm-Token 匹配。 */
+    private String selectionHttpToken = "";
 
     public TranslationSettings() {
         this(DEFAULT.baseURL, DEFAULT.modelName, DEFAULT.targetLanguage, DEFAULT.sourceLanguage, DEFAULT.hotkey);
@@ -71,6 +82,11 @@ public class TranslationSettings {
         copy.showPhonetic = showPhonetic;
         copy.showExplanation = showExplanation;
         copy.showExamples = showExamples;
+        copy.doubleAltEnabled = doubleAltEnabled;
+        copy.clipboardFallbackOnUiaMiss = clipboardFallbackOnUiaMiss;
+        copy.selectionHttpEnabled = selectionHttpEnabled;
+        copy.selectionHttpPort = selectionHttpPort;
+        copy.selectionHttpToken = selectionHttpToken;
         return copy;
     }
 
@@ -111,6 +127,9 @@ public class TranslationSettings {
         if (PromptPresets.CUSTOM_ID.equalsIgnoreCase(promptPreset == null ? "" : promptPreset)
                 && (customPrompt == null || customPrompt.isBlank())) {
             throw new IllegalArgumentException("自定义提示词不能为空");
+        }
+        if (selectionHttpEnabled && (selectionHttpPort < 1 || selectionHttpPort > 65535)) {
+            throw new IllegalArgumentException("本地选词端口必须在 1-65535 之间");
         }
     }
 
@@ -299,6 +318,46 @@ public class TranslationSettings {
         this.showExamples = showExamples;
     }
 
+    public boolean isDoubleAltEnabled() {
+        return doubleAltEnabled;
+    }
+
+    public void setDoubleAltEnabled(boolean doubleAltEnabled) {
+        this.doubleAltEnabled = doubleAltEnabled;
+    }
+
+    public boolean isClipboardFallbackOnUiaMiss() {
+        return clipboardFallbackOnUiaMiss;
+    }
+
+    public void setClipboardFallbackOnUiaMiss(boolean clipboardFallbackOnUiaMiss) {
+        this.clipboardFallbackOnUiaMiss = clipboardFallbackOnUiaMiss;
+    }
+
+    public boolean isSelectionHttpEnabled() {
+        return selectionHttpEnabled;
+    }
+
+    public void setSelectionHttpEnabled(boolean selectionHttpEnabled) {
+        this.selectionHttpEnabled = selectionHttpEnabled;
+    }
+
+    public int getSelectionHttpPort() {
+        return selectionHttpPort;
+    }
+
+    public void setSelectionHttpPort(int selectionHttpPort) {
+        this.selectionHttpPort = selectionHttpPort;
+    }
+
+    public String getSelectionHttpToken() {
+        return selectionHttpToken;
+    }
+
+    public void setSelectionHttpToken(String selectionHttpToken) {
+        this.selectionHttpToken = selectionHttpToken == null ? "" : selectionHttpToken.trim();
+    }
+
     /** 是否有任一输出扩展开启：决定服务层追加"仅返回译文"还是结构化输出指令。 */
     public boolean hasExtendedOutput() {
         return showPhonetic || showExplanation || showExamples;
@@ -339,13 +398,19 @@ public class TranslationSettings {
                 && Objects.equals(customPrompt, that.customPrompt)
                 && showPhonetic == that.showPhonetic
                 && showExplanation == that.showExplanation
-                && showExamples == that.showExamples;
+                && showExamples == that.showExamples
+                && doubleAltEnabled == that.doubleAltEnabled
+                && clipboardFallbackOnUiaMiss == that.clipboardFallbackOnUiaMiss
+                && selectionHttpEnabled == that.selectionHttpEnabled
+                && selectionHttpPort == that.selectionHttpPort
+                && Objects.equals(selectionHttpToken, that.selectionHttpToken);
     }
 
     @Override
     public int hashCode() {
         return Objects.hash(baseURL, modelName, defaultModelName, targetLanguage, sourceLanguage, hotkey,
                 apiProfiles, activeApiProfileId, promptPreset, customPrompt,
-                showPhonetic, showExplanation, showExamples);
+                showPhonetic, showExplanation, showExamples,
+                doubleAltEnabled, clipboardFallbackOnUiaMiss, selectionHttpEnabled, selectionHttpPort, selectionHttpToken);
     }
 }

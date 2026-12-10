@@ -22,6 +22,10 @@ public final class HotkeyConfiguration {
         return virtualKey;
     }
 
+    public boolean isDoubleAlt() {
+        return modifiers == 0 && virtualKey == 0x12;
+    }
+
     public String getDisplay() {
         return display;
     }
@@ -52,6 +56,10 @@ public final class HotkeyConfiguration {
     public static HotkeyConfiguration parse(String raw) {
         if (raw == null || raw.isBlank()) {
             throw new IllegalArgumentException("快捷键不能为空");
+        }
+
+        if ("ALT+ALT".equalsIgnoreCase(raw.replace(" ", ""))) {
+            return new HotkeyConfiguration(0, 0x12, "ALT+ALT");
         }
 
         String normalized = raw.trim()

@@ -4,9 +4,12 @@ import com.slizm.trans.AppModel;
 import javafx.application.Platform;
 import javafx.geometry.Point2D;
 import javafx.geometry.Rectangle2D;
+import javafx.scene.Scene;
 import javafx.scene.control.ContextMenu;
+import javafx.scene.control.Label;
 import javafx.scene.control.MenuItem;
 import javafx.scene.control.SeparatorMenuItem;
+import javafx.scene.layout.Pane;
 import javafx.stage.PopupWindow.AnchorLocation;
 import javafx.stage.Screen;
 import javafx.stage.Stage;
@@ -38,7 +41,7 @@ public final class Tray {
     private static final Logger log = LoggerFactory.getLogger(Tray.class);
 
     private static final List<String> MENU_LABELS = List.of(
-            "翻译当前选区", "打开设置", "退出 SlizmTrans");
+            "翻译当前选区", "打开设置", "清空译文缓存", "退出 SlizmTrans");
 
     private static TrayIcon trayIcon;
     private static SystemTray systemTray;
@@ -199,15 +202,32 @@ public final class Tray {
                 popupMenu.hide();
                 return;
             }
-            Window owner = ensurePopupOwner(screenX, screenY);
+            // AWT tray events report screen coordinates in the AWT space (often raw
+            // physical pixels on Windows), while JavaFX positions popups in its own
+            // logical space. Without conversion the clamp below would push the menu
+            // into the bottom-right screen corner on scaled (≠100%) displays.
+            double scale = awtToJfxScale(
+                    java.awt.Toolkit.getDefaultToolkit().getScreenSize(),
+                    Screen.getPrimary().getBounds());
+            double fxX = screenX * scale;
+            double fxY = screenY * scale;
+            log.debug("托盘菜单坐标换算: awt=({}, {}) scale={} fx=({}, {})",
+                    screenX, screenY, scale, fxX, fxY);
+            Window owner = ensurePopupOwner(fxX, fxY);
             if (owner == null) {
                 return;
             }
             // ContextMenu cannot apply a bottom-right anchor correctly until its
-            // skin has been laid out. Show it once, then relocate it using its real size.
+            // skin has been laid out. Show it once near the final spot using an
+            // estimated size, then relocate it with the real measured size.
+            Rectangle2D visualBounds = screenAt(fxX, fxY).getVisualBounds();
+            Point2D estimate = popupPosition(
+                    fxX, fxY, ESTIMATED_MENU_WIDTH, ESTIMATED_MENU_HEIGHT, visualBounds);
             popupMenu.setAnchorLocation(AnchorLocation.WINDOW_TOP_LEFT);
-            popupMenu.show(owner, screenX, screenY);
-            positionPopup(screenX, screenY);
+            attachTrayStylesheet();
+            popupMenu.show(owner, estimate.getX(), estimate.getY());
+            attachTrayStylesheet();
+            positionPopup(fxX, fxY);
         } catch (Exception e) {
             log.warn("弹出托盘菜单失败: {}", e.toString());
         }
@@ -232,7 +252,7 @@ public final class Tray {
         }
     }
 
-    private static void positionPopup(int screenX, int screenY) {
+    private static void positionPopup(double screenX, double screenY) {
         Screen screen = screenAt(screenX, screenY);
         Point2D position = popupPosition(
                 screenX,
@@ -244,24 +264,93 @@ public final class Tray {
         popupMenu.setY(position.getY());
     }
 
+    /** First-show estimate so the menu appears near its final spot before real sizing. */
+    private static final double ESTIMATED_MENU_WIDTH = 190;
+    private static final double ESTIMATED_MENU_HEIGHT = 175;
+
+    /**
+     * Scale factor converting AWT screen coordinates into JavaFX logical coordinates,
+     * derived from how the two toolkits size the primary screen. Returns 1.0 when they
+     * already agree (either unscaled or identically scaled), so this is a no-op on
+     * 100% DPI setups. Both arguments describe the primary screen.
+     */
+    static double awtToJfxScale(java.awt.Dimension awtPrimary, Rectangle2D jfxPrimary) {
+        if (awtPrimary == null || jfxPrimary == null) {
+            return 1.0;
+        }
+        if (awtPrimary.width <= 0 || awtPrimary.height <= 0
+                || jfxPrimary.getWidth() <= 0 || jfxPrimary.getHeight() <= 0) {
+            return 1.0;
+        }
+        double scaleX = jfxPrimary.getWidth() / awtPrimary.width;
+        double scaleY = jfxPrimary.getHeight() / awtPrimary.height;
+        double scale = (scaleX + scaleY) / 2.0;
+        if (!Double.isFinite(scale) || scale <= 0.0) {
+            return 1.0;
+        }
+        return scale;
+    }
+
+    static Point2D applyAwtScale(double awtX, double awtY, double scale) {
+        return new Point2D(awtX * scale, awtY * scale);
+    }
+
     private static ContextMenu createPopupMenu() {
         ContextMenu menu = new ContextMenu();
+        menu.getStyleClass().add("tray-menu");
 
         MenuItem translate = new MenuItem(MENU_LABELS.get(0));
+        translate.setGraphic(menuIcon("译"));
         translate.setOnAction(event -> {
             long sourceWindow = pendingSourceWindow;
             appModel.translateSelection(sourceWindow);
         });
 
         MenuItem settings = new MenuItem(MENU_LABELS.get(1));
+        settings.setGraphic(menuIcon("⚙"));
         settings.setOnAction(event -> appModel.showSettings());
 
-        MenuItem exit = new MenuItem(MENU_LABELS.get(2));
+        MenuItem clearCache = new MenuItem(MENU_LABELS.get(2));
+        clearCache.setGraphic(menuIcon("⌫"));
+        clearCache.setOnAction(event -> appModel.clearTranslationCache());
+
+        MenuItem exit = new MenuItem(MENU_LABELS.get(3));
+        exit.setGraphic(menuIcon("⏻"));
         exit.setOnAction(event -> exitHandler.run());
 
-        menu.getItems().setAll(translate, settings, new SeparatorMenuItem(), exit);
+        menu.getItems().setAll(translate, settings, clearCache, new SeparatorMenuItem(), exit);
         menu.setAutoHide(true);
         return menu;
+    }
+
+    /** 菜单项前导符号图标（薄荷色，样式见 tray-menu.css 的 .tray-menu-icon）。 */
+    private static Label menuIcon(String glyph) {
+        Label icon = new Label(glyph);
+        icon.getStyleClass().add("tray-menu-icon");
+        return icon;
+    }
+
+    /**
+     * ContextMenu 的弹窗场景没有宿主场景图的样式表，必须单独挂载。
+     * 在 show() 前后各尝试一次：显示前 scene 可能尚未创建；显示后同帧挂载
+     * 仍会在下一次渲染 pulse 前生效，首帧即是最终样式。
+     */
+    private static void attachTrayStylesheet() {
+        if (popupMenu == null) {
+            return;
+        }
+        Scene scene = popupMenu.getScene();
+        if (scene == null) {
+            return;
+        }
+        try {
+            java.net.URL css = Tray.class.getResource("/css/tray-menu.css");
+            if (css != null && !scene.getStylesheets().contains(css.toExternalForm())) {
+                scene.getStylesheets().add(css.toExternalForm());
+            }
+        } catch (RuntimeException e) {
+            log.debug("挂载托盘菜单样式失败: {}", e.toString());
+        }
     }
 
     private static Window ensurePopupOwner(double screenX, double screenY) {
@@ -272,6 +361,8 @@ public final class Tray {
             if (popupOwnerStage == null) {
                 popupOwnerStage = new Stage(StageStyle.UTILITY);
                 popupOwnerStage.setOpacity(0);
+                // ContextMenu sizing requires an owner scene, even for an invisible stage.
+                popupOwnerStage.setScene(new Scene(new Pane(), 1, 1));
                 popupOwnerStage.setResizable(false);
                 popupOwnerStage.setWidth(1);
                 popupOwnerStage.setHeight(1);

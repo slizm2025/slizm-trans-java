@@ -6,14 +6,14 @@
 
     <groupId>com.slizm</groupId>
     <artifactId>slizm-trans-java</artifactId>
-    <version>0.1.0</version>
+    <version>1.0.2</version>
     <packaging>jar</packaging>
 
     <name>SlizmTrans Windows</name>
     <description>Windows-oriented selection translator with JavaFX UI and UIA sidecar</description>
 
     <properties>
-        <maven.compiler.release>17</maven.compiler.release>
+        <maven.compiler.release>21</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <javafx.version>21.0.2</javafx.version>
         <javafx.maven.plugin.version>0.0.8</javafx.maven.plugin.version>

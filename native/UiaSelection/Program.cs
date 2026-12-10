@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Windows.Automation;
+using System.Windows.Automation.Text;
 
 namespace SlizmTrans.Native.UiaSelection;
 
@@ -11,7 +12,9 @@ internal static class Program
 {
     private const int MaxTextLength = 8000;
     private const int MaxAncestorDepth = 16;
-    private const int MaxDescendantCandidates = 1024;
+    // 1024 个跨进程 COM 调用的最坏情况要几百毫秒；128 已覆盖真实文本控件分布，
+    // 且命中带选区的文本控件后会立即停止遍历。
+    private const int MaxDescendantCandidates = 128;
 
     [STAThread]
     private static int Main(string[] args)
@@ -27,100 +30,280 @@ internal static class Program
                 // Some hosts do not expose a console; inherited pipe handles still support protocol output.
             }
 
-            var sourceHwnd = ParseSourceHwnd(args);
-            var result = ReadSelection(sourceHwnd);
+            if (IsDaemonMode(args))
+            {
+                return RunDaemon();
+            }
+
+            var options = ParseOptions(args);
+            var result = ReadSelection(options.SourceHwnd, options.AllowClipboardFallback, options.ClipboardOnly);
             Console.Out.Write(JsonSerializer.Serialize(result));
             return result.Status.Equals("success", StringComparison.OrdinalIgnoreCase) ? 0 : 2;
         }
         catch (Exception ex)
         {
-            var failure = new SelectionPayload("error", "", false, FormatException(ex));
+            var failure = new SelectionPayload("error", "", false, FormatException(ex), "none", null, null);
             Console.Out.Write(JsonSerializer.Serialize(failure));
             return 1;
         }
     }
 
-    private static SelectionPayload ReadSelection(IntPtr sourceHwnd)
+    private static bool IsDaemonMode(string[] args)
     {
-        bool detected;
-        string? selectedText = null;
-        string? clipboardError = null;
-        try
+        foreach (var argument in args)
         {
-            (detected, selectedText, clipboardError) = TryResolveSelection(sourceHwnd);
-        }
-        catch (Exception ex)
-        {
-            // UIA candidate enumeration threw before we could even probe for a selection.
-            // No clipboard attempt: without a UIA selection gate we risk copying the wrong content.
-            return new SelectionPayload("error", "", false, $"UIA 选区枚举失败（{FormatException(ex)}）");
-        }
-
-        if (detected)
-        {
-            if (!string.IsNullOrWhiteSpace(selectedText))
+            if (argument.Equals("--daemon", StringComparison.OrdinalIgnoreCase))
             {
-                return FromText(selectedText);
+                return true;
             }
-
-            var detail = string.IsNullOrWhiteSpace(clipboardError) ? "未知原因" : clipboardError;
-            return new SelectionPayload(
-                "error",
-                "",
-                false,
-                $"检测到选区但复制未返回文本（{detail}）");
         }
 
-        // Without a UIA selection gate, do not send Ctrl+C: the focused application may copy
-        // unrelated content or leave stale clipboard text that looks like a valid selection.
-        return new SelectionPayload("error", "", false, "未检测到选中文本（UIA 未发现选区）");
+        return false;
     }
 
-    // Returns (detected, text). `detected` is true when a UIA TextPattern exposes a non-empty
-    // selection. The actual text is then obtained via the clipboard path (Ctrl+C) to avoid
-    // calling TextPatternRange.GetText(), which crashes the process with AccessViolation on
-    // some out-of-process providers (e.g. Chromium/Electron/legacy Office).
-    private static (bool detected, string? text, string? clipboardError) TryResolveSelection(IntPtr sourceHwnd)
+    /// <summary>
+    /// 常驻模式：stdin 每行一个请求（{"hwnd":123,"fallback":true,"clipboardOnly":false}），
+    /// stdout 每行一个 JSON 响应。fallback/clipboardOnly 可省略，省略时保持旧行为。
+    /// 进程启动（约 1.2 秒的 .NET 运行时开销）只发生一次，由宿主在应用启动阶段预热。
+    /// stdin 关闭（宿主退出）时 ReadLine 返回 null，本进程随之退出，不留孤儿进程。
+    /// </summary>
+    private static int RunDaemon()
     {
-        var candidates = CollectUiaCandidates(sourceHwnd);
-        foreach (var candidate in candidates)
+        try
         {
-            if (!HasTextSelection(candidate))
+            Console.InputEncoding = Encoding.UTF8;
+        }
+        catch (IOException)
+        {
+            // 无控制台的宿主下管道句柄仍然可用。
+        }
+
+        using var stdout = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false))
+        {
+            AutoFlush = true
+        };
+
+        // 把 UIA COM 初始化（实测 150-180ms）挪到就绪信号之前，
+        // 之后每次读选区只剩真正的探测与复制成本。
+        WarmUpUiAutomation();
+
+        stdout.WriteLine(JsonSerializer.Serialize(
+            new SelectionPayload("ready", "", false, null, "none", null, null)));
+
+        string? line;
+        while ((line = Console.In.ReadLine()) is not null)
+        {
+            if (string.IsNullOrWhiteSpace(line))
             {
                 continue;
             }
 
+            SelectionPayload payload;
             try
             {
-                var clipboardText = ClipboardSelection.TryRead(sourceHwnd, out var clipboardError);
-                if (!string.IsNullOrWhiteSpace(clipboardText))
-                {
-                    return (true, clipboardText, null);
-                }
-
-                return (true, null, clipboardError);
+                var request = ParseDaemonRequest(line);
+                payload = ReadSelection(request.SourceHwnd, request.AllowClipboardFallback, request.ClipboardOnly);
             }
             catch (Exception ex)
             {
-                return (true, null, FormatException(ex));
+                // 单个请求失败不终止守护进程：响应错误行后继续服务下一个请求。
+                payload = new SelectionPayload("error", "", false, FormatException(ex), "none", null, null);
+            }
+
+            stdout.WriteLine(JsonSerializer.Serialize(payload));
+        }
+
+        return 0;
+    }
+
+    private static void WarmUpUiAutomation()
+    {
+        try
+        {
+            var focused = AutomationElement.FocusedElement;
+            try
+            {
+                _ = TreeWalker.ControlViewWalker.GetParent(focused);
+            }
+            catch (Exception)
+            {
+                // 预热失败不影响后续按需初始化。
+            }
+        }
+        catch (Exception)
+        {
+            // 无前台窗口等场景下预热失败可以接受。
+        }
+    }
+
+    private readonly record struct DaemonRequest(
+        IntPtr SourceHwnd,
+        bool AllowClipboardFallback,
+        bool ClipboardOnly);
+
+    private static DaemonRequest ParseDaemonRequest(string line)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(line);
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                return new DaemonRequest(IntPtr.Zero, false, false);
+            }
+
+            var hwnd = IntPtr.Zero;
+            if (root.TryGetProperty("hwnd", out var hwndProperty)
+                && hwndProperty.ValueKind == JsonValueKind.Number
+                && hwndProperty.TryGetInt64(out var hwndValue)
+                && hwndValue > 0)
+            {
+                hwnd = new IntPtr(hwndValue);
+            }
+
+            return new DaemonRequest(
+                hwnd,
+                GetBooleanProperty(root, "fallback"),
+                GetBooleanProperty(root, "clipboardOnly"));
+        }
+        catch (JsonException)
+        {
+            // 非法请求按无窗口处理。
+            return new DaemonRequest(IntPtr.Zero, false, false);
+        }
+    }
+
+    private static bool GetBooleanProperty(JsonElement root, string name)
+    {
+        return root.TryGetProperty(name, out var property)
+               && property.ValueKind == JsonValueKind.True;
+    }
+
+    private readonly record struct ReadOptions(IntPtr SourceHwnd, bool AllowClipboardFallback, bool ClipboardOnly);
+
+    private static ReadOptions ParseOptions(string[] args)
+    {
+        var hwnd = ParseSourceHwnd(args);
+        var fallback = HasFlag(args, "--fallback");
+        var clipboardOnly = HasFlag(args, "--clipboard-only");
+        return new ReadOptions(hwnd, fallback, clipboardOnly);
+    }
+
+    private static bool HasFlag(string[] args, string flag)
+    {
+        foreach (var argument in args)
+        {
+            if (argument.Equals(flag, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
             }
         }
 
-        return (false, null, null);
+        return false;
     }
 
-    private static List<AutomationElement> CollectUiaCandidates(IntPtr sourceHwnd)
+    private static SelectionPayload ReadSelection(IntPtr sourceHwnd, bool allowClipboardFallback, bool clipboardOnly)
+    {
+        var (windowClass, processName) = WindowIdentity.Describe(sourceHwnd);
+
+        if (!clipboardOnly)
+        {
+            bool detected;
+            try
+            {
+                detected = HasAnyUiaSelection(sourceHwnd);
+            }
+            catch (Exception ex)
+            {
+                // UIA candidate enumeration threw before we could even probe for a selection.
+                // No clipboard attempt: without a UIA selection gate we risk copying the wrong content.
+                return new SelectionPayload(
+                    "error", "", false,
+                    $"UIA 选区枚举失败（{FormatException(ex)}）",
+                    "none", windowClass, processName);
+            }
+
+            if (detected)
+            {
+                return ReadViaClipboard("uia", sourceHwnd, windowClass, processName);
+            }
+
+            // Without a UIA selection gate, only send Ctrl+C when the host explicitly opted in
+            // (learned clipboard-first strategy or user-enabled fallback): the focused application
+            // may otherwise copy unrelated content or trigger app-specific shortcut actions.
+            if (!allowClipboardFallback)
+            {
+                return new SelectionPayload(
+                    "error", "", false,
+                    "未检测到选中文本（UIA 未发现选区）",
+                    "none", windowClass, processName);
+            }
+        }
+
+        return ReadViaClipboard("clipboard", sourceHwnd, windowClass, processName);
+    }
+
+    private static SelectionPayload ReadViaClipboard(
+        string gate,
+        IntPtr sourceHwnd,
+        string? windowClass,
+        string? processName)
+    {
+        string? text;
+        string? clipboardError;
+        try
+        {
+            text = ClipboardSelection.TryRead(sourceHwnd, out clipboardError);
+        }
+        catch (Exception ex)
+        {
+            return new SelectionPayload(
+                "error", "", false, FormatException(ex), gate, windowClass, processName);
+        }
+
+        if (!string.IsNullOrWhiteSpace(text))
+        {
+            return FromText(text, gate, windowClass, processName);
+        }
+
+        var detail = string.IsNullOrWhiteSpace(clipboardError) ? "未知原因" : clipboardError;
+        var message = "uia".Equals(gate, StringComparison.Ordinal)
+            ? $"检测到选区但复制未返回文本（{detail}）"
+            : $"剪贴板复制未返回文本（{detail}）";
+        return new SelectionPayload("error", "", false, message, gate, windowClass, processName);
+    }
+
+    private static bool HasAnyUiaSelection(IntPtr sourceHwnd)
+    {
+        var candidates = CollectUiaCandidates(sourceHwnd, out var sourceRoot);
+        foreach (var candidate in candidates)
+        {
+            if (HasTextSelection(candidate))
+            {
+                return true;
+            }
+        }
+
+        if (sourceRoot is not null)
+        {
+            candidates.Clear();
+            AddTextDescendants(candidates, sourceRoot);
+            return candidates.Any(HasTextSelection);
+        }
+
+        return false;
+    }
+
+    private static List<AutomationElement> CollectUiaCandidates(IntPtr sourceHwnd, out AutomationElement? sourceRoot)
     {
         var candidates = new List<AutomationElement>();
-        AutomationElement? sourceRoot = null;
+        sourceRoot = null;
 
         if (sourceHwnd != IntPtr.Zero)
         {
             try
             {
                 sourceRoot = AutomationElement.FromHandle(sourceHwnd);
-                AddCandidate(candidates, sourceRoot);
-                AddTextDescendants(candidates, sourceRoot);
             }
             catch (Exception)
             {
@@ -128,6 +311,8 @@ internal static class Program
             }
         }
 
+        // 焦点元素 + 祖先链只要约 5 次跨进程 COM 调用，且覆盖"光标在焦点控件里"的
+        // 绝大多数场景，必须排在最前面；后代 BFS 是兜底，放在后面。
         try
         {
             var focused = AutomationElement.FocusedElement;
@@ -145,6 +330,11 @@ internal static class Program
         catch (Exception)
         {
             // The source window lookup above may still have produced usable candidates.
+        }
+
+        if (sourceRoot is not null)
+        {
+            AddCandidate(candidates, sourceRoot);
         }
 
         return candidates;
@@ -243,6 +433,12 @@ internal static class Program
                 if (IsTextCandidate(candidate))
                 {
                     AddCandidate(candidates, candidate);
+                    // 命中一个带选区的文本控件即可停止整棵子树的遍历：
+                    // 后续兄弟节点几乎不可能比它更相关。
+                    if (HasTextSelection(candidate))
+                    {
+                        return;
+                    }
                 }
 
                 EnqueueChildren(queue, walker, candidate);
@@ -338,8 +534,8 @@ internal static class Program
                 return false;
             }
 
-            var ranges = textPattern.GetSelection();
-            return ranges is { Length: > 0 };
+            return HasNonEmptyRange(textPattern.GetSelection(), range => range.CompareEndpoints(
+                TextPatternRangeEndpoint.Start, range, TextPatternRangeEndpoint.End));
         }
         catch (Exception)
         {
@@ -347,6 +543,9 @@ internal static class Program
             return false;
         }
     }
+
+    internal static bool HasNonEmptyRange<T>(T[]? ranges, Func<T, int> compareStartToEnd) =>
+        ranges != null && ranges.Any(range => range != null && compareStartToEnd(range) < 0);
 
     private static IntPtr ParseSourceHwnd(string[] args)
     {
@@ -369,12 +568,12 @@ internal static class Program
         return IntPtr.Zero;
     }
 
-    private static SelectionPayload FromText(string? text)
+    private static SelectionPayload FromText(string? text, string gate, string? windowClass, string? processName)
     {
-        var value = text?.Trim() ?? string.Empty;
+        var value = text ?? string.Empty;
         if (string.IsNullOrWhiteSpace(value))
         {
-            return new SelectionPayload("error", "", false, "未检测到选中文本");
+            return new SelectionPayload("error", "", false, "未检测到选中文本", gate, windowClass, processName);
         }
 
         var truncated = false;
@@ -384,7 +583,7 @@ internal static class Program
             truncated = true;
         }
 
-        return new SelectionPayload("success", value, truncated, null);
+        return new SelectionPayload("success", value, truncated, null, gate, windowClass, processName);
     }
 
     private static string FormatException(Exception exception)
@@ -402,5 +601,11 @@ internal static class Program
         [property: JsonPropertyName("status")] string Status,
         [property: JsonPropertyName("text")] string Text,
         [property: JsonPropertyName("truncated")] bool Truncated,
-        [property: JsonPropertyName("error")] string? Error);
+        [property: JsonPropertyName("error")] string? Error,
+        // gate 记录本次结果由哪条路径产出："uia"=UIA 门控放行后复制；"clipboard"=剪贴板路径
+        // （clipboardOnly 直达或门控失败后的兜底）；"none"=UIA 门控未发现选区且未兜底。
+        // 宿主凭 gate 区分"门控命中"与"兜底成功"，驱动按窗口类的策略学习。
+        [property: JsonPropertyName("gate")] string? Gate,
+        [property: JsonPropertyName("windowClass")] string? WindowClass,
+        [property: JsonPropertyName("processName")] string? ProcessName);
 }

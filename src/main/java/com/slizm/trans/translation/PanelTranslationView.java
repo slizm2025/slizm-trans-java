@@ -5,8 +5,28 @@ import javafx.application.Platform;
 
 public final class PanelTranslationView implements TranslationView {
     @Override
+    public void showResult(String originalText, String translatedText, long session) {
+        runOnFx(() -> Panel.show(originalText, translatedText, session));
+    }
+
+    @Override
+    public void beginStream(String originalText, long session) {
+        runOnFx(() -> Panel.beginStream(originalText, session));
+    }
+
+    @Override
+    public void completeStream(String fullText, long session) {
+        runOnFx(() -> Panel.completeStream(fullText, session));
+    }
+
+    @Override
     public void show(String originalText, String translatedText) {
         runOnFx(() -> Panel.show(originalText, translatedText));
+    }
+
+    @Override
+    public void beginPreparing() {
+        runOnFx(Panel::beginPreparing);
     }
 
     @Override
@@ -30,10 +50,7 @@ public final class PanelTranslationView implements TranslationView {
     }
 
     private static void runOnFx(Runnable action) {
-        if (Platform.isFxApplicationThread()) {
-            action.run();
-        } else {
-            Platform.runLater(action);
-        }
+        // FX-originated requests must not overtake updates already posted by the engine.
+        Platform.runLater(action);
     }
 }

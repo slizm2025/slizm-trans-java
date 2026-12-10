@@ -88,7 +88,7 @@
             <Button text="恢复默认" onAction="#handleResetPrompt"/>
         </HBox>
         <TextArea fx:id="promptArea" styleClass="mono, prompt-area" wrapText="true" prefRowCount="7"/>
-        <Label text="{source} 会被替换为源语言指令，{target} 会被替换为目标语言。编辑内置模板后会自动转为「自定义」；输出格式与防注入指令由程序自动追加，无需写在模板里。"
+        <Label text="{source} 会被替换为源语言指令，{target} 会被替换为目标语言。编辑内置模板后会自动转为「自定义」；输出格式、防注入指令与技术术语规则由程序按输入自动追加，无需写在模板里。"
                styleClass="hint" wrapText="true"/>
                 </VBox>
             </content>
@@ -115,10 +115,31 @@
         <HBox>
             <Label text="# 快捷键" styleClass="section-title"/>
         </HBox>
+        <CheckBox fx:id="doubleAltCheck" text="双击 Alt" onAction="#handleToggleDoubleAlt">
+            <tooltip><Tooltip text="连续快速按下两次 Alt 键（400ms 内）触发翻译"/></tooltip>
+        </CheckBox>
         <HBox spacing="10" alignment="CENTER_LEFT">
             <TextField fx:id="hotkeyField" styleClass="mono" editable="false" prefWidth="200"/>
             <Button fx:id="recordHotkeyButton" text="录制" onAction="#handleRecordHotkey"/>
             <Label fx:id="hotkeyStatusLabel" styleClass="hint" wrapText="true"/>
+        </HBox>
+
+        <!-- 取词 -->
+        <HBox>
+            <Label text="# 取词" styleClass="section-title"/>
+        </HBox>
+        <CheckBox fx:id="clipboardFallbackCheck" text="UIA 未发现选区时，允许用 Ctrl+C 剪贴板兜底">
+            <tooltip><Tooltip text="部分应用（非标准控件、部分 PDF 阅读器等）UIA 拿不到选区但 Ctrl+C 可用。
+开启后会对这些应用尝试剪贴板复制，并按窗口类自动记住有效的取词方式。"/></tooltip>
+        </CheckBox>
+        <CheckBox fx:id="selectionHttpCheck" text="允许外部划词工具通过本地端口提交文本（SnipDo 等）">
+            <tooltip><Tooltip text="监听 127.0.0.1，只接受本机请求；配合 SnipDo 插件可零剪贴板污染地划词翻译。"/></tooltip>
+        </CheckBox>
+        <HBox spacing="10" alignment="CENTER_LEFT">
+            <Label text="端口"/>
+            <TextField fx:id="selectionHttpPortField" styleClass="mono" prefWidth="90"/>
+            <Label fx:id="selectionHttpHint" styleClass="hint" wrapText="true"
+                   text="外部程序 POST http://127.0.0.1:端口/selection，body 为选中文本"/>
         </HBox>
 
         <!-- 记录 -->

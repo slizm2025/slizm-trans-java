@@ -4,7 +4,13 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 public interface SecretStore {
-    /** Legacy single-key compatibility API. */
+    /**
+     * Legacy single-key compatibility API.
+     *
+     * <p><b>并发提示</b>：下列默认方法是「读全量 → 改 Map → 写全量」，
+     * 不是原子更新；并发调用会互相覆盖。调用方应串行化（设置保存与 Key 迁移
+     * 目前都在同一条 UI 路径上串行发生，故未加锁）。
+     */
     default void saveApiKey(String apiKey) throws Exception {
         Map<String, String> keys = loadApiKeys();
         keys.put("default", apiKey == null ? "" : apiKey);

@@ -5,7 +5,9 @@ import com.slizm.trans.infrastructure.windows.WindowsPopupWindow;
 import com.slizm.trans.model.LanguageOption;
 import com.slizm.trans.model.LanguageOptions;
 import com.slizm.trans.model.PromptPresets;
+import com.slizm.trans.translation.LatencyRecorder;
 import javafx.animation.Animation;
+import javafx.animation.FadeTransition;
 import javafx.animation.KeyFrame;
 import javafx.animation.PauseTransition;
 import javafx.animation.Timeline;
@@ -94,12 +96,17 @@ public final class Panel {
     private static double dragOffsetY;
 
     // ── 流式播放状态 ────────────────────────────────────────────────
+    /** 选区读取中：尚未拿到原文，面板先显示活动指示，避免用户以为快捷键没生效。 */
+    private static boolean preparing;
     private static boolean streaming;
-    private static boolean streamSourceDone;
-    private static String streamFinalText;
+    private static long displaySession;
+    private static boolean firstTextPending;
+    private static boolean finalTextPending;
     private static final StringBuilder streamShown = new StringBuilder();
     private static final StringBuilder streamPending = new StringBuilder();
     private static Timeline typewriter;
+    /** 「翻译中」徽标的呼吸动画：流式期间循环淡入淡出。 */
+    private static FadeTransition streamingPulse;
     private static boolean cursorVisible = true;
     private static int blinkCounter;
     private static int lastLayoutLines = -1;
@@ -120,7 +127,11 @@ public final class Panel {
     private static final int SHADOW_MARGIN = 12;
     /** 打字机节拍（毫秒）：每拍至少放出 1 个字符，积压越多放得越快。 */
     private static final int TYPEWRITER_TICK_MS = 16;
+    /** 跟流阶段单拍积压超过该值说明是整段 burst，直接冲出而不是逐字爬。 */
+    private static final int TYPEWRITER_FLUSH_THRESHOLD = 48;
     private static final String PANEL_WINDOW_TITLE = "SlizmTrans Translation Popup";
+    /** 准备态文案：选区还没读出来，此时没有原文可展示。 */
+    private static final String PREPARING_TEXT = "正在读取选区…";
 
     private Panel() {
     }
@@ -149,23 +160,69 @@ public final class Panel {
         });
     }
 
+    /**
+     * 预建悬浮面板舞台：在应用启动阶段（JavaFX 应用线程上）就把场景图构建好并隐藏，
+     * 把首次划词时 Stage 初始化（含 popup owner 与原生窗口注册）的延迟提前消化，
+     * 用户第一次翻译时面板几乎瞬时弹出。
+     */
+    public static void prepare() {
+        runOnFx(Panel::ensureStage);
+    }
+
     /** 显示翻译结果或提示消息。面板保持显示，直到用户手动关闭或点击外部。 */
     public static void show(String originalText, String translatedText) {
+        show(originalText, translatedText, 0L);
+    }
+
+    public static void show(String originalText, String translatedText, long session) {
         String translated = translatedText == null ? "" : translatedText;
         runOnFx(() -> {
             stopStreamingPlayback();
+            beginDisplaySession(session);
             showInternal(originalText, translated);
+            finalTextPending = session != 0L;
+            firstTextPending = finalTextPending && !translated.isEmpty();
+        });
+    }
+
+    /**
+     * 进入准备状态：选区读取可能需要数百毫秒，先弹出面板给出活动指示，
+     * 避免用户按下快捷键后长时间看不到任何反应。
+     */
+    public static void beginPreparing() {
+        runOnFx(() -> {
+            ensureStage();
+            stopStreamingPlayback();
+            preparing = true;
+            beginDisplaySession(0L);
+            streamShown.setLength(0);
+            streamPending.setLength(0);
+            cursorVisible = true;
+            blinkCounter = 0;
+            lastLayoutLines = -1;
+            currentOriginal = "";
+            currentTranslated = "";
+
+            prepareContentAreas("", false);
+            translatedLabel.setText(PREPARING_TEXT + "▌");
+            layoutForContent("", PREPARING_TEXT);
+            presentStage();
+            resetCopyButton();
+            typewriter.play();
         });
     }
 
     /** 进入流式接收状态：展示原文与闪烁光标，等待增量译文。 */
     public static void beginStream(String originalText) {
+        beginStream(originalText, 0L);
+    }
+
+    public static void beginStream(String originalText, long session) {
         runOnFx(() -> {
             ensureStage();
             stopStreamingPlayback();
             streaming = true;
-            streamSourceDone = false;
-            streamFinalText = null;
+            beginDisplaySession(session);
             streamShown.setLength(0);
             streamPending.setLength(0);
             cursorVisible = true;
@@ -178,6 +235,7 @@ public final class Panel {
             translatedLabel.setText("▌");
             layoutForContent(currentOriginal, "");
             presentStage();
+            translatedScroll.setVvalue(translatedScroll.getVmax());
             resetCopyButton();
             typewriter.play();
         });
@@ -207,16 +265,47 @@ public final class Panel {
         });
     }
 
-    /** 上游已给出完整译文：等打字机放完剩余字符后收尾。 */
+    /** 完整译文优先于尚未播放的增量。 */
     public static void completeStream(String fullText) {
+        runOnFx(() -> completeStream(fullText, displaySession));
+    }
+
+    public static void completeStream(String fullText, long session) {
         runOnFx(() -> {
-            if (!streaming) {
+            if (!streaming || session != displaySession) {
+                LatencyRecorder.get().abandon(session);
                 return; // 用户已手动关闭面板，不再打扰
             }
-            streamFinalText = fullText == null ? "" : fullText;
-            currentTranslated = streamFinalText;
-            streamSourceDone = true;
+            finishStreaming(fullText == null ? "" : fullText);
+            firstTextPending = session != 0L && !currentTranslated.isEmpty();
+            finalTextPending = session != 0L;
         });
+    }
+
+    private static void beginDisplaySession(long session) {
+        if (displaySession != session) {
+            LatencyRecorder.get().abandon(displaySession);
+        }
+        displaySession = session;
+        firstTextPending = false;
+        finalTextPending = false;
+    }
+
+    private static void recordDisplayPulse() {
+        if (displaySession == 0L || !panelStage.isShowing()) {
+            return;
+        }
+        LatencyRecorder recorder = LatencyRecorder.get();
+        recorder.panelVisible(displaySession);
+        if (firstTextPending) {
+            recorder.firstTextVisible(displaySession);
+            firstTextPending = false;
+        }
+        if (finalTextPending) {
+            recorder.complete(displaySession);
+            displaySession = 0L;
+            finalTextPending = false;
+        }
     }
 
     private static void showInternal(String originalText, String translatedText) {
@@ -231,7 +320,7 @@ public final class Panel {
         resetCopyButton();
 
         // 弹窗显示后，把译文滚动到顶部，确保优先看到结果而非原文末尾。
-        Platform.runLater(() -> translatedScroll.setVvalue(0));
+        translatedScroll.setVvalue(0);
     }
 
     /** 原文区显隐、标题、语言下拉/模式徽标同步等两种展示模式共用的准备工作。 */
@@ -240,11 +329,28 @@ public final class Panel {
         originalBox.setVisible(hasOriginal);
         originalBox.setManaged(hasOriginal);
         translatedTitle.setText(hasOriginal ? "译文" : "提示");
-        streamingBadge.setVisible(isStreaming);
-        streamingBadge.setManaged(isStreaming);
+        setStreamingBadgeVisible(isStreaming);
         originalLabel.setText(original);
         syncLanguageCombos();
         syncModeBadge();
+    }
+
+    /** 流式徽标显隐 + 呼吸动画的统一入口，保证透明度总能复位。 */
+    private static void setStreamingBadgeVisible(boolean visible) {
+        if (streamingBadge == null) {
+            return;
+        }
+        streamingBadge.setVisible(visible);
+        streamingBadge.setManaged(visible);
+        if (streamingPulse == null) {
+            return;
+        }
+        if (visible) {
+            streamingPulse.play();
+        } else {
+            streamingPulse.stop();
+            streamingBadge.setOpacity(1.0);
+        }
     }
 
     /** 用一个短标志展示当前翻译模式：Aa=日常翻译，&lt;/&gt;=程序开发，✎=自定义。 */
@@ -274,7 +380,10 @@ public final class Panel {
         return PromptPresets.findById(id).displayName();
     }
 
-    /** 先隐身显示拿到真实尺寸，再按鼠标位置定位并记录底边锚点。 */
+    /**
+     * 让面板可见，并给埋点记下"面板可见"这一刻——
+     * 三个分支（首次弹出 / 用户拖过位置 / 鼠标悬停原地更新）走到终点时窗口都已在屏幕上。
+     */
     private static void presentStage() {
         Point mouse = MouseInfo.getPointerInfo() == null ? null : MouseInfo.getPointerInfo().getLocation();
 
@@ -357,6 +466,7 @@ public final class Panel {
     }
 
     private static void hidePanel() {
+        beginDisplaySession(0L);
         stopStreamingPlayback();
         outsideClickObserver.stop();
         dragging = false;
@@ -372,20 +482,29 @@ public final class Panel {
     // ── 打字机 ──────────────────────────────────────────────────────
 
     private static void typewriterTick() {
+        // 准备态：还没有原文，只闪烁光标告知用户快捷键已生效。
+        if (preparing) {
+            blinkCounter++;
+            if (blinkCounter >= 500 / TYPEWRITER_TICK_MS) {
+                blinkCounter = 0;
+                cursorVisible = !cursorVisible;
+                translatedLabel.setText(PREPARING_TEXT + (cursorVisible ? "▌" : ""));
+            }
+            return;
+        }
         if (!streaming) {
             return;
         }
         int backlog = streamPending.length();
         if (backlog > 0) {
-            // 积压越多放得越快：正常跟流时逐字，收尾/落后时成串补齐，保证不拖后腿。
-            int step = streamSourceDone ? Math.max(3, backlog / 6) : Math.max(1, backlog / 24);
+            // 跟流阶段：小批量逐段推进，积压明显（burst 到齐）时整段冲出，保证不拖后腿。
+            int step = backlog > TYPEWRITER_FLUSH_THRESHOLD
+                    ? backlog
+                    : Math.max(3, backlog / 8);
             step = Math.min(step, backlog);
             streamShown.append(streamPending, 0, step);
             streamPending.delete(0, step);
             renderStreamText();
-        } else if (streamSourceDone) {
-            finishStreaming();
-            return;
         }
 
         // 尚无内容时闪烁光标，表示"正在思考"。
@@ -400,8 +519,10 @@ public final class Panel {
     }
 
     private static void renderStreamText() {
+        double offset = readingOffset();
         String cursor = streamShown.length() == 0 ? (cursorVisible ? "▌" : "") : "▌";
         translatedLabel.setText(streamShown + cursor);
+        firstTextPending = displaySession != 0L && !streamShown.isEmpty();
 
         // 行数变化时重新分配高度；面板向上生长，底边由高度监听保持不动。
         int lines = estimateLines(streamShown.toString(), 21, 46);
@@ -410,34 +531,45 @@ public final class Panel {
             layoutForContent(currentOriginal, streamShown.toString());
             panelStage.sizeToScene();
         }
-        translatedScroll.setVvalue(1.0);
+        restoreReadingOffset(offset);
     }
 
-    private static void finishStreaming() {
-        streaming = false;
-        typewriter.stop();
-        streamingBadge.setVisible(false);
-        streamingBadge.setManaged(false);
-        String finalText = streamFinalText != null ? streamFinalText : streamShown.toString();
+    private static void finishStreaming(String finalText) {
+        double offset = readingOffset();
+        stopStreamingPlayback();
         currentTranslated = finalText;
         translatedLabel.setText(finalText);
         layoutForContent(currentOriginal, finalText);
         panelStage.sizeToScene();
+        restoreReadingOffset(offset);
+    }
+
+    // A growing document changes the meaning of a fractional scrollbar position.
+    private static double readingOffset() {
+        double overflow = translatedLabel.getHeight() - translatedScroll.getViewportBounds().getHeight();
+        double value = translatedScroll.getVvalue();
+        return overflow <= 0 || value >= 0.999 ? -1 : overflow * value;
+    }
+
+    private static void restoreReadingOffset(double offset) {
+        if (offset < 0) {
+            translatedScroll.setVvalue(translatedScroll.getVmax());
+            return;
+        }
+        translatedScroll.layout();
+        double overflow = translatedLabel.getHeight() - translatedScroll.getViewportBounds().getHeight();
+        translatedScroll.setVvalue(overflow > 0 ? Math.min(1, offset / overflow) : 0);
     }
 
     private static void stopStreamingPlayback() {
+        preparing = false;
         streaming = false;
-        streamSourceDone = false;
-        streamFinalText = null;
         streamShown.setLength(0);
         streamPending.setLength(0);
         if (typewriter != null) {
             typewriter.stop();
         }
-        if (streamingBadge != null) {
-            streamingBadge.setVisible(false);
-            streamingBadge.setManaged(false);
-        }
+        setStreamingBadgeVisible(false);
     }
 
     /**
@@ -681,6 +813,11 @@ public final class Panel {
         translatedTitle.getStyleClass().addAll("section-label", "section-label-accent");
         streamingBadge = new Label("✻ 翻译中");
         streamingBadge.getStyleClass().add("streaming-badge");
+        streamingPulse = new FadeTransition(Duration.millis(900), streamingBadge);
+        streamingPulse.setFromValue(1.0);
+        streamingPulse.setToValue(0.35);
+        streamingPulse.setCycleCount(Animation.INDEFINITE);
+        streamingPulse.setAutoReverse(true);
         Region titleSpacer = new Region();
         HBox.setHgrow(titleSpacer, Priority.ALWAYS);
         HBox translatedHeader = new HBox(8, translatedTitle, titleSpacer, streamingBadge);
@@ -750,6 +887,7 @@ public final class Panel {
                 swapButton, originalScroll, translatedScroll);
 
         Scene scene = new Scene(wrapper);
+        scene.addPostLayoutPulseListener(Panel::recordDisplayPulse);
         scene.setFill(Color.TRANSPARENT);
         scene.getStylesheets().add(Panel.class.getResource("/css/panel.css").toExternalForm());
         // 释放事件可能发生在卡片外，场景级监听确保拖动状态总能收敛。

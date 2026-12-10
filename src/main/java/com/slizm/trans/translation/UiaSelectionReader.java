@@ -26,4 +26,9 @@ public final class UiaSelectionReader implements SelectionReader {
     public SelectionResult readSelectedText(long sourceHwnd) {
         return client.getSelectedText(sourceHwnd);
     }
+
+    @Override
+    public SelectionResult readSelectedText(long sourceHwnd, boolean clipboardFallback, boolean clipboardOnly) {
+        return client.getSelectedText(sourceHwnd, clipboardFallback, clipboardOnly);
+    }
 }

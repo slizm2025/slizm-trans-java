@@ -14,7 +14,17 @@ public final class TranslationServiceEngine implements TranslationEngine {
     }
 
     @Override
+    public boolean allowsSameLanguageEcho() {
+        return service.allowsSameLanguageEcho();
+    }
+
+    @Override
     public CompletableFuture<TranslationResult> translate(String text, Listener listener) {
+        return translate(text, listener, null);
+    }
+
+    @Override
+    public CompletableFuture<TranslationResult> translate(String text, Listener listener, String effectiveSourceLanguage) {
         TranslationService.StreamListener bridge = listener == null ? null : new TranslationService.StreamListener() {
             @Override
             public void onDelta(String delta) {
@@ -26,6 +36,6 @@ public final class TranslationServiceEngine implements TranslationEngine {
                 listener.onRestart();
             }
         };
-        return service.translate(text, bridge);
+        return service.translate(text, bridge, effectiveSourceLanguage);
     }
 }

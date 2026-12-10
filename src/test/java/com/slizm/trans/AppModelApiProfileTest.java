@@ -112,6 +112,29 @@ class AppModelApiProfileTest {
     }
 
     @Test
+    void namedProfileWithoutKeyNeverBorrowsOrCopiesOtherCredentials() throws Exception {
+        SettingsStore store = new SettingsStore(tempDir.resolve("settings.json"));
+        TranslationSettings settings = TranslationSettings.defaults();
+        settings.setApiProfiles(List.of(new ApiProfile("new", "New", "https://new.example/v1")));
+        settings.setActiveApiProfileId("new");
+        store.save(settings);
+        var secrets = new InMemorySecretStore();
+        for (String other : List.of(ApiProfile.DEFAULT_ID, ApiProfile.LEGACY_ID)) {
+            var original = Map.of(other, "other-key");
+            secrets.saveApiKeys(original);
+            AppModel model = new AppModel(store, secrets,
+                    new UiaSelectionSidecarClient(tempDir.resolve("missing.exe"), 1, new ObjectMapper()),
+                    null, new TestHotkeyService());
+            try {
+                assertEquals("", model.getApiKey());
+                assertEquals(original, secrets.loadApiKeys());
+            } finally {
+                model.shutdown();
+            }
+        }
+    }
+
+    @Test
     void failedSettingsSaveRestoresPreviousCredentialsAndRuntimeState() throws Exception {
         FailingSettingsStore settingsStore = new FailingSettingsStore(tempDir.resolve("settings.json"));
         InMemorySecretStore secretStore = new InMemorySecretStore();
@@ -173,7 +196,7 @@ class AppModelApiProfileTest {
 
     private static final class TestHotkeyService extends GlobalHotkeyService {
         @Override
-        public synchronized boolean register(HotkeyConfiguration configuration, LongConsumer callback) {
+        public synchronized boolean register(HotkeyConfiguration configuration, boolean doubleAltEnabled, LongConsumer callback) {
             return true;
         }
 

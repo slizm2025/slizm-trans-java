@@ -13,7 +13,7 @@ Windows 划词翻译桌面应用（JavaFX + UIA sidecar）。
 - 连接测试（`/models`）
 - 统一翻译流程（取消旧请求、防止旧结果覆盖）
 - 系统托盘 + 浮动结果面板
-- Windows 全局热键（JNA `RegisterHotKey`）
+- Windows 全局热键（组合键使用 JNA `RegisterHotKey`，双击 Alt 使用低级键盘钩子）
 - C# UIA 选区侧车协议与 Java 客户端
 - UIA TextPattern 父级/文档节点遍历与剪贴板复制回退（Ctrl+C；终端使用 Ctrl+Shift+C）
 - 单元测试与 Windows MSI 打包脚本
@@ -22,13 +22,13 @@ Windows 划词翻译桌面应用（JavaFX + UIA sidecar）。
 
 - 全局热键与 UIA 侧车仅在 Windows 上完整可用
 - 当前 macOS/Linux 可用于开发、编译、测试 Java 逻辑
-- MSI 打包需要 Windows + JDK `jpackage` + .NET 8 SDK
+- MSI 打包需要 Windows + JDK `jpackage` + .NET 10 SDK
 
 ## 环境要求
 
 - JDK 17+
 - Maven 3.9+
-- 构建 UIA 侧车：.NET 8 SDK；自包含发布后运行时无需单独安装 .NET
+- 构建 UIA 侧车使用 .NET 10 SDK，自包含发布后运行时无需单独安装 .NET
 - MSI 打包：JDK `jpackage` 与 WiX 7 CLI（首次使用需接受 WiX 7 OSMF EULA）
 
 ## 构建与测试
@@ -36,6 +36,12 @@ Windows 划词翻译桌面应用（JavaFX + UIA sidecar）。
 ```bash
 # 在仓库根目录
 mvn clean test
+```
+
+Windows 原生取词回归测试（需要 .NET 10 SDK，不读写系统剪贴板）：
+
+```powershell
+dotnet run --project native/UiaSelection.RegressionTests -c Release
 ```
 
 运行（开发）：
@@ -59,7 +65,7 @@ cd native/UiaSelection
 dotnet publish -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o publish
 ```
 
-侧车采用自包含 single-file 发布，并在启动时自动提取 WPF 原生运行库，目标机器不需要预装 .NET 8 Runtime。
+侧车采用自包含 single-file 发布，并在启动时自动提取 WPF 原生运行库，目标机器不需要预装 .NET Runtime。
 
 侧车 stdout 协议：
 
@@ -92,6 +98,8 @@ dotnet publish -c Release -r win-x64 --self-contained true -p:PublishSingleFile=
 签名证书需由你的发布流水线单独处理；脚本不会在无证书时伪造签名成功。
 
 ## 配置说明
+
+在设置页的快捷键区域可独立开启“双击 Alt”，保存后与已设置的组合快捷键同时生效。选中文本后，连续短按两次同一侧 Alt，第二次松开时触发翻译；每次按住及两次松开的间隔均不超过 400 毫秒。长按、组合键、左右 Alt 混按或切换窗口会中断识别。开关不影响组合键的录制或保存，组合键默认仍为 `ALT+D`。配置分别保存为 `hotkey` 和 `doubleAltEnabled`；旧版 `ALT+ALT` 配置加载时迁移为双击 Alt 开启、组合键 `ALT+D`。
 
 默认配置：
 

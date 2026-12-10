@@ -145,10 +145,19 @@ public class TranslationHistoryStore {
         writer.shutdownNow();
     }
 
+    /**
+     * 超长文本截断。按码点边界切而不是按 char 切：char 会落在代理对中间，
+     * 生成半个代理字符，落盘后 JSON 解析直接失败。
+     */
     private static String truncate(String text) {
         if (text == null) {
             return "";
         }
-        return text.length() <= MAX_ENTRY_CHARS ? text : text.substring(0, MAX_ENTRY_CHARS) + "…";
+        int codePoints = text.codePointCount(0, text.length());
+        if (codePoints <= MAX_ENTRY_CHARS) {
+            return text;
+        }
+        int end = text.offsetByCodePoints(0, MAX_ENTRY_CHARS);
+        return text.substring(0, end) + "…";
     }
 }

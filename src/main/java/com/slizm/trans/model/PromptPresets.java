@@ -14,8 +14,12 @@ public final class PromptPresets {
     public static final String CUSTOM_ID = "custom";
 
     /**
-     * 独立技术 token 的处理规则。放进内置模板，确保设置页展示的内容与默认行为一致；
-     * 自定义模板在运行时仍会自动追加这段规则（若未自行包含）。
+     * 独立技术 token 的处理规则。
+     *
+     * <p>不再写进内置模板：这段规则有 150+ token，只有输入确实是独立技术术语时才用得上，
+     * 而划词翻译里绝大多数输入是普通句子或单词。现在由 {@code TranslationService} 在识别到
+     * 独立技术 token 时按条件拼接，内置模板与自定义模板一视同仁；
+     * 设置页展示的模板正文即实际保存的模板，设置页提示里说明规则会自动追加。
      */
     public static final String TECHNICAL_TOKEN_RULES =
             "When the selected text is a standalone technical term or identifier, do not return only the original token. "
@@ -34,8 +38,7 @@ public final class PromptPresets {
             "You are a professional translator. {source} and translate all natural-language segments into {target}. "
                     + "Preserve only code, URLs, file paths, markup, numbers, and proper nouns when they truly should remain unchanged. "
                     + "For mixed Chinese-English input, translate both Chinese and English natural-language portions "
-                    + "rather than following only the dominant language. "
-                    + TECHNICAL_TOKEN_RULES);
+                    + "rather than following only the dominant language.");
 
     public static final PromptPreset DEV = new PromptPreset(
             "dev",
@@ -46,8 +49,7 @@ public final class PromptPresets {
                     + "software concepts, not everyday objects. Keep code identifiers, API names, language keywords, "
                     + "shell commands, file paths, log fragments and error codes exactly as they are. "
                     + "For mixed Chinese-English input, translate both Chinese and English natural-language portions "
-                    + "rather than following only the dominant language. "
-                    + TECHNICAL_TOKEN_RULES);
+                    + "rather than following only the dominant language.");
 
     private static final List<PromptPreset> BUILT_INS = List.of(GENERAL, DEV);
 

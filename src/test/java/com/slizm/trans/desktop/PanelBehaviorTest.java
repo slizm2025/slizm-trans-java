@@ -6,6 +6,7 @@ import javafx.scene.Node;
 import javafx.scene.Scene;
 import javafx.scene.control.Button;
 import javafx.scene.control.ComboBox;
+import javafx.scene.control.Label;
 import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
 import javafx.scene.input.MouseButton;
@@ -24,6 +25,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -62,6 +64,141 @@ class PanelBehaviorTest {
             Panel.setLanguageBridge(null);
             Panel.setDesktopClickObservationEnabled(true);
         });
+    }
+
+    @Test
+    void prepareBuildsStageWithoutShowingIt() throws Exception {
+        runOnFx(Panel::prepare);
+
+        await(() -> panelStage() != null, "预建未创建面板舞台");
+        assertFalse(panelStage().isShowing(), "预建阶段不得弹出可见窗口");
+    }
+
+    @Test
+    void preparedStageIsReusedOnFirstShow() throws Exception {
+        runOnFx(Panel::prepare);
+        await(() -> panelStage() != null, "预建未创建面板舞台");
+        Stage prepared = panelStage();
+
+        runOnFx(() -> Panel.show("原文", "译文"));
+        await(PanelBehaviorTest::isPanelShowing, "面板显示超时");
+
+        assertTrue(prepared == panelStage(), "首次弹出应复用预建的舞台，而不是重建场景图");
+    }
+
+    /**
+     * 上游给出完整译文后，打字机必须立刻把剩余内容冲出来：
+     * 用户看到的是"卡在半句"还是"整段落地"，差别就在这一拍。
+     */
+    @Test
+    void completeStreamRendersFullTextWithin120Milliseconds() throws Exception {
+        String full = "这是一段用于验证收尾速度的译文，长度足以让打字机产生明显积压。";
+
+        runOnFx(() -> Panel.beginStream("原文"));
+        await(PanelBehaviorTest::isPanelShowing, "流式面板显示超时");
+        runOnFx(() -> Panel.appendStream(full.substring(0, 8)));
+        runOnFx(() -> Panel.completeStream(full));
+
+        long deadline = System.nanoTime() + 120_000_000L;
+        while (System.nanoTime() < deadline && !full.equals(translatedText())) {
+            Thread.sleep(4);
+        }
+        assertEquals(full, translatedText(), "完成后应在 120 ms 内呈现完整译文");
+        await(() -> !isStreaming(), "流式播放收尾超时");
+    }
+
+    @Test
+    void newerFxRequestIsNotOverwrittenByQueuedBackgroundResult() throws Exception {
+        var view = new com.slizm.trans.translation.PanelTranslationView();
+        runOnFx(() -> {
+            java.util.concurrent.CompletableFuture.runAsync(() -> view.show("old", "old result")).join();
+            view.show("new", "new result");
+        });
+        assertEquals("new result", translatedText());
+    }
+
+    @Test
+    void completionDoesNotDependOnAnotherAnimationTick() throws Exception {
+        runOnFx(() -> {
+            Panel.beginStream("source");
+            readField("typewriter", javafx.animation.Timeline.class).stop();
+            Panel.appendStream("partial");
+            Panel.completeStream("final text");
+            assertEquals("final text", readField("translatedLabel", Label.class).getText());
+            assertFalse(isStreaming());
+        });
+    }
+
+    @Test
+    void cachedResultIsMeasuredAtLayoutAndNotAtDispatch() throws Exception {
+        var recorder = com.slizm.trans.translation.LatencyRecorder.get();
+        recorder.reset();
+        runOnFx(() -> {
+            long superseded = recorder.start();
+            Panel.show("one", "obsolete", superseded);
+            Panel.show("two", "displayed", recorder.start());
+            assertEquals(0, recorder.sampleCount());
+        });
+        await(() -> recorder.sampleCount() == 1, "未记录最终可见的缓存结果");
+        String summary = recorder.summary();
+        assertTrue(summary.contains("热键→首包 P50 n/a"), summary);
+        assertFalse(summary.contains("热键→面板 P50 n/a"), summary);
+        assertFalse(summary.contains("热键→首字上屏 P50 n/a"), summary);
+    }
+
+    @Test
+    void finishedStreamPreservesReadingPositionOrFollowsBottom() throws Exception {
+        String page = "text line\n".repeat(120);
+        for (double pos : new double[]{0.30, 1.0}) {
+            runOnFx(() -> {
+                Panel.beginStream("source");
+                Panel.appendStream(page);
+                try {
+                    var tick = Panel.class.getDeclaredMethod("typewriterTick");
+                    tick.setAccessible(true);
+                    tick.invoke(null);
+                } catch (ReflectiveOperationException e) {
+                    throw new AssertionError(e);
+                }
+                var scroll = readField("translatedScroll", javafx.scene.control.ScrollPane.class);
+                scroll.layout();
+                scroll.setVvalue(pos);
+                double before = scroll.getContent().getLayoutBounds().getHeight() - scroll.getViewportBounds().getHeight();
+                assertTrue(before > 0);
+                Panel.completeStream(page + page);
+                scroll.layout();
+                double after = scroll.getContent().getLayoutBounds().getHeight() - scroll.getViewportBounds().getHeight();
+                assertTrue(after > before);
+                if (pos < 1) {
+                    assertEquals(pos * before, scroll.getVvalue() * after, 3.0);
+                } else {
+                    assertEquals(1, scroll.getVvalue(), 0.001);
+                }
+            });
+        }
+    }
+
+    @Test
+    void smallStreamingBatchesNeverReadPastPendingCharacters() throws Exception {
+        for (int length : new int[]{1, 2, 4, 5}) {
+            String text = "abcde".substring(0, length);
+            runOnFx(() -> {
+                Panel.beginStream("source");
+                readField("typewriter", javafx.animation.Timeline.class).stop();
+                Panel.appendStream(text);
+                try {
+                    var tick = Panel.class.getDeclaredMethod("typewriterTick");
+                    tick.setAccessible(true);
+                    // Also exercise a 1/2-character remainder after the first three characters.
+                    tick.invoke(null);
+                    tick.invoke(null);
+                } catch (ReflectiveOperationException e) {
+                    throw new AssertionError("Playback failed for length " + length, e);
+                }
+                assertEquals(text, readField("streamShown", StringBuilder.class).toString());
+                assertEquals(0, readField("streamPending", StringBuilder.class).length());
+            });
+        }
     }
 
     @Test
@@ -252,6 +389,13 @@ class PanelBehaviorTest {
 
     private static Stage panelStage() {
         return readField("panelStage", Stage.class);
+    }
+
+    /** 在 FX 线程上读当前显示的译文文本（含流式播放已放出的部分）。 */
+    private static String translatedText() throws Exception {
+        AtomicReference<String> text = new AtomicReference<>();
+        runOnFx(() -> text.set(readField("translatedLabel", Label.class).getText()));
+        return text.get() == null ? "" : text.get();
     }
 
     @SuppressWarnings("unchecked")

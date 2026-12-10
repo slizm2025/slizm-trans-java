@@ -9,10 +9,15 @@ import com.slizm.trans.infrastructure.windows.UiaSelectionSidecarClient;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.io.TempDir;
+import javafx.animation.AnimationTimer;
 import javafx.application.Platform;
+import javafx.geometry.Bounds;
 import javafx.geometry.Point2D;
 import javafx.geometry.Rectangle2D;
+import javafx.scene.Node;
+import javafx.scene.Scene;
 import javafx.scene.control.ContextMenu;
+import javafx.scene.layout.Pane;
 import javafx.stage.Screen;
 import javafx.stage.Stage;
 
@@ -70,7 +75,7 @@ class TrayTest {
 
     @Test
     void unicodePopupContainsManualExitAction() {
-        assertEquals(List.of("翻译当前选区", "打开设置", "退出 SlizmTrans"), Tray.menuLabels());
+        assertEquals(List.of("翻译当前选区", "打开设置", "清空译文缓存", "退出 SlizmTrans"), Tray.menuLabels());
     }
 
     @Test
@@ -93,6 +98,33 @@ class TrayTest {
     }
 
     @Test
+    void awtCoordinatesAreScaledDownToJfxLogicalSpaceOnHidpi() {
+        // 125% 缩放：AWT 上报物理像素，JavaFX 使用逻辑坐标
+        java.awt.Dimension awt = new java.awt.Dimension(2560, 1440);
+        Rectangle2D jfx = new Rectangle2D(0, 0, 2048, 1152);
+
+        double scale = Tray.awtToJfxScale(awt, jfx);
+        assertEquals(0.8, scale, 1e-9);
+        assertEquals(new Point2D(2000, 1120), Tray.applyAwtScale(2500, 1400, scale));
+    }
+
+    @Test
+    void awtScaleIsIdentityWhenToolkitsAgree() {
+        assertEquals(1.0, Tray.awtToJfxScale(
+                new java.awt.Dimension(1920, 1080),
+                new Rectangle2D(0, 0, 1920, 1080)), 1e-9);
+    }
+
+    @Test
+    void awtScaleFallsBackToIdentityForDegenerateInput() {
+        assertEquals(1.0, Tray.awtToJfxScale(null, null), 1e-9);
+        assertEquals(1.0, Tray.awtToJfxScale(new java.awt.Dimension(0, 0),
+                new Rectangle2D(0, 0, 1920, 1080)), 1e-9);
+        assertEquals(1.0, Tray.awtToJfxScale(new java.awt.Dimension(1920, 1080),
+                new Rectangle2D(0, 0, 0, 0)), 1e-9);
+    }
+
+    @Test
     void showsFirstTrayPopupOnScreenBeforeSettingsWindowIsShown() throws Exception {
         Assumptions.assumeTrue(SystemTray.isSupported(), "当前环境不支持系统托盘");
         ensureJavaFxStarted();
@@ -103,13 +135,16 @@ class TrayTest {
                 new UiaSelectionSidecarClient(tempDir.resolve("missing-sidecar.exe"), 1, new ObjectMapper()),
                 new ConnectionTester(HttpClient.newHttpClient()),
                 new GlobalHotkeyService());
-        CountDownLatch done = new CountDownLatch(1);
-        AtomicReference<Throwable> failure = new AtomicReference<>();
         AtomicReference<Stage> owner = new AtomicReference<>();
+        AtomicReference<ContextMenu> popup = new AtomicReference<>();
+        Rectangle2D visualBounds = Screen.getPrimary().getVisualBounds();
+        int screenX = (int) visualBounds.getMaxX() - 8;
+        int screenY = (int) visualBounds.getMaxY() - 8;
         try {
-            Platform.runLater(() -> {
+            runOnFx(() -> {
                 try {
                     Stage settingsOwner = new Stage();
+                    settingsOwner.setScene(new Scene(new Pane(), 320, 240));
                     owner.set(settingsOwner);
                     Tray.init(model, () -> { }, settingsOwner);
 
@@ -124,31 +159,28 @@ class TrayTest {
                                     popupOwner.getWidth(), popupOwner.getHeight()).isEmpty(),
                             "托盘 popup owner 必须位于真实屏幕内以继承正确的 DPI");
 
-                    Rectangle2D visualBounds = Screen.getPrimary().getVisualBounds();
-                    int screenX = (int) visualBounds.getMaxX() - 8;
-                    int screenY = (int) visualBounds.getMaxY() - 8;
-                    Method showMenuAt = Tray.class.getDeclaredMethod("showMenuAt", int.class, int.class);
-                    showMenuAt.setAccessible(true);
-                    showMenuAt.invoke(null, screenX, screenY);
-                    Field menuField = Tray.class.getDeclaredField("popupMenu");
-                    menuField.setAccessible(true);
-                    ContextMenu menu = (ContextMenu) menuField.get(null);
-                    assertTrue(menu != null && menu.isShowing(),
-                            "设置页未显示时首次右击也应能够展示托盘菜单");
-                    assertTrue(menu.getX() >= visualBounds.getMinX()
-                                    && menu.getY() >= visualBounds.getMinY()
-                                    && menu.getX() + menu.getWidth() <= visualBounds.getMaxX()
-                                    && menu.getY() + menu.getHeight() <= visualBounds.getMaxY(),
-                            "首次托盘菜单必须完整显示在屏幕可视区域内");
-                } catch (Throwable t) {
-                    failure.set(t);
-                } finally {
-                    done.countDown();
+                    popup.set(showTrayMenu(screenX, screenY));
+                } catch (ReflectiveOperationException e) {
+                    throw new AssertionError(e);
                 }
             });
-            assertTrue(done.await(10, TimeUnit.SECONDS), "托盘 owner 初始化超时");
-            if (failure.get() != null) {
-                throw new AssertionError("托盘 owner 初始化失败", failure.get());
+
+            awaitFxPulse();
+            runOnFx(() -> assertMenuContentsVisible(popup.get(), visualBounds));
+            for (int state = 0; state < 3; state++) {
+                int ownerState = state;
+                runOnFx(() -> {
+                    popup.get().hide();
+                    if (ownerState == 1) {
+                        owner.get().show();
+                    } else if (ownerState == 2) {
+                        owner.get().hide();
+                    }
+                    popup.set(showTrayMenu(screenX, screenY));
+                    assertEquals(ownerState == 1, owner.get().isShowing());
+                });
+                awaitFxPulse();
+                runOnFx(() -> assertMenuContentsVisible(popup.get(), visualBounds));
             }
         } finally {
             runOnFx(Tray::dispose);
@@ -159,6 +191,70 @@ class TrayTest {
             });
             model.shutdown();
         }
+    }
+
+    private static ContextMenu showTrayMenu(int screenX, int screenY) {
+        try {
+            Method showMenuAt = Tray.class.getDeclaredMethod("showMenuAt", int.class, int.class);
+            showMenuAt.setAccessible(true);
+            Field menuField = Tray.class.getDeclaredField("popupMenu");
+            menuField.setAccessible(true);
+            ContextMenu menu = (ContextMenu) menuField.get(null);
+            // Desktop focus changes must not hide the popup before layout assertions.
+            menu.setAutoHide(false);
+            showMenuAt.invoke(null, screenX, screenY);
+            return menu;
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    private static void assertMenuContentsVisible(ContextMenu menu, Rectangle2D visualBounds) {
+        assertTrue(menu != null && menu.isShowing(), "Tray menu must be showing");
+        // Native popup dimensions can round up by one device pixel on scaled displays.
+        double pixelX = 1 / Screen.getPrimary().getOutputScaleX();
+        double pixelY = 1 / Screen.getPrimary().getOutputScaleY();
+        assertTrue(menu.getX() >= visualBounds.getMinX() - pixelX
+                        && menu.getY() >= visualBounds.getMinY() - pixelY
+                        && menu.getX() + menu.getWidth() <= visualBounds.getMaxX() + pixelX
+                        && menu.getY() + menu.getHeight() <= visualBounds.getMaxY() + pixelY,
+                "Tray menu must fit inside " + visualBounds + ": x=" + menu.getX()
+                        + ", y=" + menu.getY() + ", width=" + menu.getWidth()
+                        + ", height=" + menu.getHeight());
+
+        Node root = menu.getScene().getRoot();
+        Bounds contentBounds = root.localToScene(root.getLayoutBounds());
+        assertTrue(contentBounds.getHeight() > 0, "Tray menu content must not collapse to zero height");
+        var items = root.lookupAll(".menu-item");
+        assertEquals(Tray.menuLabels().size(), items.size());
+        for (Node item : items) {
+            Bounds bounds = item.localToScene(item.getLayoutBounds());
+            assertTrue(item.isVisible() && bounds.getWidth() > 0 && bounds.getHeight() > 0,
+                    "Each tray menu item must have visible content");
+            assertTrue(bounds.getMinX() >= contentBounds.getMinX() - 0.01
+                            && bounds.getMaxX() <= contentBounds.getMaxX() + 0.01
+                            && bounds.getMinY() >= contentBounds.getMinY() - 0.01
+                            && bounds.getMaxY() <= contentBounds.getMaxY() + 0.01,
+                    "Tray menu items must not be clipped into a scrolling strip");
+        }
+    }
+
+    private static void awaitFxPulse() throws Exception {
+        CountDownLatch done = new CountDownLatch(1);
+        runOnFx(() -> new AnimationTimer() {
+            private boolean firstPulse = true;
+
+            @Override
+            public void handle(long now) {
+                if (firstPulse) {
+                    firstPulse = false;
+                    return;
+                }
+                stop();
+                done.countDown();
+            }
+        }.start());
+        assertTrue(done.await(10, TimeUnit.SECONDS), "JavaFX layout pulse timed out");
     }
 
     private static void ensureJavaFxStarted() throws Exception {

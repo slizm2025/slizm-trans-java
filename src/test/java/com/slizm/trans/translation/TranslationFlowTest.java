@@ -2,6 +2,8 @@ package com.slizm.trans.translation;
 
 import com.slizm.trans.model.SelectionResult;
 import com.slizm.trans.model.TranslationResult;
+import com.slizm.trans.model.TranslationSettings;
+import com.slizm.trans.infrastructure.llm.TranslationService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -43,16 +45,56 @@ class TranslationFlowTest {
         flow.translateSelection();
         await(() -> selectionReader.completedReads.get() == 1);
         assertEquals(77L, selectionReader.lastWindow);
+        // 选区读取完成不代表 translateText 已经入队：等请求真正建起来再取，否则会读到空列表。
+        await(() -> engine.requests.size() == 1);
+        // 完成第一个在途翻译，清空在途标记，避免「相同文本在途去重」影响后续选区。
+        engine.requests.get(0).complete(result("第一次译文"));
+        await(() -> view.events.contains("complete:第一次译文"));
 
+        selectionReader.next = SelectionResult.success("第二次选中的文本", false);
         selectionReader.capturedWindow = 0L;
         flow.translateSelection();
         await(() -> selectionReader.completedReads.get() == 2);
+        await(() -> engine.requests.size() == 2);
         assertNull(selectionReader.lastWindow);
-        assertEquals(2, engine.requests.size());
     }
 
     @Test
-    void selectionReadIsSingleFlight() {
+    void selectionReadDoesNotPresentViewUntilSelectionIsCaptured() {
+        selectionReader.blockNextRead();
+        flow.translateSelection(10L);
+        assertTrue(selectionReader.awaitStarted());
+
+        // Presenting the panel here can steal focus from the source application.
+        assertTrue(view.events.isEmpty());
+        assertTrue(engine.requests.isEmpty());
+
+        selectionReader.releaseRead();
+        await(() -> !engine.requests.isEmpty());
+        engine.requests.get(0).complete(result("你好"));
+
+        await(() -> view.events.contains("complete:你好"));
+        assertFalse(view.events.contains("preparing"));
+        assertTrue(view.events.indexOf("begin:selected text") < view.events.indexOf("complete:你好"));
+    }
+
+    @Test
+    void selectionFailureDoesNotPresentPreparingView() {
+        selectionReader.next = SelectionResult.failure("无法读取选区");
+        selectionReader.blockNextRead();
+
+        flow.translateSelection(10L);
+        assertTrue(selectionReader.awaitStarted());
+        assertTrue(view.events.isEmpty());
+        selectionReader.releaseRead();
+
+        await(() -> view.events.stream().anyMatch(event -> event.contains("无法读取选区")));
+        assertFalse(view.events.contains("preparing"));
+        assertTrue(engine.requests.isEmpty());
+    }
+
+    @Test
+    void latestSelectionWaitsForActiveReadAndSupersedesIt() throws Exception {
         selectionReader.blockNextRead();
         flow.translateSelection(10L);
         assertTrue(selectionReader.awaitStarted());
@@ -61,7 +103,166 @@ class TranslationFlowTest {
         assertEquals(1, selectionReader.reads.get());
 
         selectionReader.releaseRead();
-        await(() -> engine.requests.size() == 1);
+        executor.submit(() -> {}).get(2, TimeUnit.SECONDS);
+        assertEquals(2, selectionReader.reads.get());
+        assertEquals(11L, selectionReader.lastWindow);
+        assertEquals(1, engine.requests.size());
+    }
+
+    @Test
+    void slowSelectionCannotReplaceNewerDirectTranslation() throws Exception {
+        selectionReader.blockNextRead();
+        flow.translateSelection(10L);
+        assertTrue(selectionReader.awaitStarted());
+        flow.translateText("newer text");
+        selectionReader.releaseRead();
+        executor.submit(() -> {}).get(2, TimeUnit.SECONDS);
+
+        assertEquals(1, engine.requests.size());
+        assertFalse(engine.requests.get(0).isCancelled());
+        assertFalse(view.events.contains("begin:selected text"));
+    }
+
+    @Test
+    void slowSelectionFailureCannotReplaceNewerDirectTranslation() throws Exception {
+        selectionReader.next = SelectionResult.failure("stale failure");
+        selectionReader.blockNextRead();
+        flow.translateSelection(10L);
+        assertTrue(selectionReader.awaitStarted());
+        flow.translateText("newer text");
+        selectionReader.releaseRead();
+        executor.submit(() -> {}).get(2, TimeUnit.SECONDS);
+
+        assertFalse(view.events.stream().anyMatch(event -> event.contains("stale failure")));
+        assertFalse(engine.requests.get(0).isCancelled());
+    }
+
+    @Test
+    void slowSelectionExceptionCannotReplaceNewerDirectTranslation() throws Exception {
+        selectionReader.failure = new IllegalStateException("stale exception");
+        selectionReader.blockNextRead();
+        flow.translateSelection(10L);
+        assertTrue(selectionReader.awaitStarted());
+        flow.translateText("newer text");
+        selectionReader.releaseRead();
+        executor.submit(() -> {}).get(2, TimeUnit.SECONDS);
+        assertFalse(view.events.stream().anyMatch(event -> event.contains("stale exception")));
+        assertFalse(engine.requests.get(0).isCancelled());
+    }
+
+    @Test
+    void languageChangeInvalidatesPendingSelection() throws Exception {
+        selectionReader.blockNextRead();
+        flow.translateSelection(10L);
+        assertTrue(selectionReader.awaitStarted());
+        flow.setLanguages("en", "ja");
+        selectionReader.releaseRead();
+        executor.submit(() -> {}).get(2, TimeUnit.SECONDS);
+        assertTrue(engine.requests.isEmpty());
+    }
+
+    @Test
+    void preparingSelectionSuppressesOldViewUpdatesAndStillJoinsSameText() throws Exception {
+        flow.translateText("selected text");
+        selectionReader.blockNextRead();
+        flow.translateSelection(10L);
+        assertTrue(selectionReader.awaitStarted());
+        view.events.clear();
+        engine.listeners.get(0).onDelta("buffered");
+        assertTrue(view.events.isEmpty());
+
+        selectionReader.releaseRead();
+        executor.submit(() -> {}).get(2, TimeUnit.SECONDS);
+        assertEquals(1, engine.requests.size());
+        assertFalse(engine.requests.get(0).isCancelled());
+        assertTrue(view.events.contains("append:buffered"));
+    }
+
+    @Test
+    void latinTextToEnglishMustReachTranslationEngine() {
+        flow.setLanguages("auto", "en");
+        for (String text : List.of("Bonjour le monde", "Hola mundo", "Guten Tag")) {
+            flow.translateText(text);
+        }
+        assertEquals(3, engine.requests.size());
+        assertFalse(view.events.stream().anyMatch(event -> event.startsWith("show:")));
+    }
+
+    @Test
+    void completionDuringPreparationIsCachedWithoutReplacingPreparingView() throws Exception {
+        flow.translateText("selected text");
+        selectionReader.blockNextRead();
+        flow.translateSelection(10L);
+        assertTrue(selectionReader.awaitStarted());
+        view.events.clear();
+        status.events.clear();
+        engine.requests.get(0).complete(result("cached output"));
+        assertTrue(view.events.isEmpty());
+        assertTrue(status.events.isEmpty());
+
+        selectionReader.releaseRead();
+        executor.submit(() -> {}).get(2, TimeUnit.SECONDS);
+        assertEquals(1, engine.requests.size());
+        assertTrue(view.events.contains("show:selected text:cached output"));
+    }
+
+    @Test
+    void obsoleteQueuedSelectionsAreSkipped() throws Exception {
+        selectionReader.blockNextRead();
+        flow.translateSelection(10L);
+        assertTrue(selectionReader.awaitStarted());
+        flow.translateSelection(11L);
+        flow.translateSelection(12L);
+        selectionReader.releaseRead();
+        executor.submit(() -> {}).get(2, TimeUnit.SECONDS);
+        assertEquals(2, selectionReader.reads.get());
+        assertEquals(12L, selectionReader.lastWindow);
+        assertEquals(1, engine.requests.size());
+    }
+
+    @Test
+    void configureReplacesEngineLanguagesAndCacheTogether() {
+        flow.configure(engine, "en", "zh-Hans", "old");
+        flow.translateText("cached text");
+        engine.requests.get(0).complete(result("old cached output"));
+        flow.translateText("pending text");
+        FakeTranslationEngine replacement = new FakeTranslationEngine();
+
+        flow.configure(replacement, "en", "ja", "new");
+        assertTrue(engine.requests.get(1).isCancelled());
+        assertEquals(0, flow.cachedTranslationCount());
+        flow.translateText("cached text");
+        assertEquals(1, replacement.requests.size());
+        replacement.requests.get(0).complete(result("new output"));
+        assertEquals(List.of("en", "ja"), history.languages.get(1));
+    }
+
+    @Test
+    void configureWithSameFingerprintPreservesCache() {
+        flow.configure(engine, "en", "ja", "same");
+        flow.translateText("cached text");
+        engine.requests.get(0).complete(result("cached output"));
+        FakeTranslationEngine replacement = new FakeTranslationEngine();
+        flow.configure(replacement, "en", "ja", "same");
+        flow.translateText("cached text");
+        assertTrue(replacement.requests.isEmpty());
+        assertTrue(view.events.contains("show:cached text:cached output"));
+    }
+
+    @Test
+    void uncertainLanguageKeepsAutoHistoryAndModelDetection() {
+        SourceCapturingEngine capturingEngine = new SourceCapturingEngine();
+        TranslationFlow detectingFlow = new TranslationFlow(
+                selectionReader, capturingEngine, view, status, history, executor);
+        try {
+            detectingFlow.setLanguages("auto", "en");
+            detectingFlow.translateText("Bonjour le monde");
+            assertEquals(List.of(LanguageDetector.UNKNOWN), capturingEngine.effectiveSources);
+            capturingEngine.requests.get(0).complete(result("Hello world"));
+            assertEquals(List.of("auto", "en"), history.languages.get(0));
+        } finally {
+            detectingFlow.close();
+        }
     }
 
     @Test
@@ -164,6 +365,224 @@ class TranslationFlowTest {
         }
     }
 
+    @Test
+    void repeatedTranslationOfSameTextUsesCache() {
+        flow.setLanguages("en", "zh-Hans");
+        flow.translateText("hello");
+        engine.listeners.get(0).onDelta("你好");
+        engine.requests.get(0).complete(result("你好"));
+        await(() -> view.events.contains("complete:你好"));
+        assertEquals(1, engine.requests.size());
+
+        // 第二次同文本：命中缓存，不应再调用引擎。
+        view.events.clear();
+        status.events.clear();
+        flow.translateText("hello");
+        await(() -> view.events.stream().anyMatch(e -> e.startsWith("show:hello")));
+
+        assertEquals(1, engine.requests.size(), "缓存命中不应再次调用引擎");
+        assertTrue(view.events.contains("show:hello:你好"));
+        assertTrue(status.events.contains("result:你好"));
+    }
+
+    @Test
+    void translationWhileInFlightDoesNotStartSecondRequest() {
+        flow.setLanguages("en", "zh-Hans");
+        flow.translateText("hello"); // 第一次，保持未完成
+        assertEquals(1, engine.requests.size());
+
+        // 在途去重：同文本仍在飞，不应再建请求，只重放面板。
+        flow.translateText("hello");
+        assertEquals(1, engine.requests.size(), "在途去重不应重复请求");
+        assertTrue(view.events.contains("begin:hello"));
+
+        // 旧流继续吐字，仍正确驱动视图（token 未变）。
+        engine.listeners.get(0).onDelta("你好");
+        engine.requests.get(0).complete(result("你好"));
+        await(() -> view.events.contains("complete:你好"));
+    }
+
+    @Test
+    void configFingerprintChangeInvalidatesCache() {
+        flow.setLanguages("en", "zh-Hans");
+        flow.setCacheFingerprint("model-a");
+        flow.translateText("hello");
+        engine.requests.get(0).complete(result("你好"));
+        await(() -> view.events.contains("complete:你好"));
+        assertEquals(1, engine.requests.size());
+
+        // 换模型（或改提示词/输出选项/密钥）后，旧译文不再可用。
+        flow.setCacheFingerprint("model-b");
+        flow.translateText("hello");
+        assertEquals(2, engine.requests.size(), "配置指纹变化后缓存应失效");
+    }
+
+    @Test
+    void manualCacheClearRefetchesTranslation() {
+        flow.setLanguages("en", "zh-Hans");
+        flow.translateText("hello");
+        engine.requests.get(0).complete(result("你好"));
+        await(() -> view.events.contains("complete:你好"));
+        assertEquals(1, flow.cachedTranslationCount());
+
+        flow.clearCache();
+
+        assertEquals(0, flow.cachedTranslationCount());
+        flow.translateText("hello");
+        assertEquals(2, engine.requests.size(), "清空缓存后应重新请求");
+    }
+
+    @Test
+    void structuralWhitespaceSeparatesCachedAndInFlightRequests() {
+        flow.setLanguages("en", "zh-Hans");
+        flow.translateText("if x:\n    go()");
+        engine.requests.get(0).complete(result("你好，世界"));
+        await(() -> view.events.contains("complete:你好，世界"));
+
+        view.events.clear();
+        flow.translateText("if x:\r\n    go()");
+        assertEquals(1, engine.requests.size());
+        flow.translateText("if x: go()");
+        assertEquals(2, engine.requests.size());
+        flow.translateText("if x:\n go()");
+        assertEquals(3, engine.requests.size());
+        flow.translateText("if x:\r\n go()");
+        assertEquals(3, engine.requests.size());
+    }
+
+    @Test
+    void languageChangeInvalidatesCache() {
+        flow.setLanguages("en", "zh-Hans");
+        flow.translateText("hello");
+        engine.requests.get(0).complete(result("你好"));
+        await(() -> view.events.contains("complete:你好"));
+        assertEquals(1, engine.requests.size());
+
+        flow.setLanguages("en", "ja"); // 配置变更清空缓存
+        flow.translateText("hello");
+        assertEquals(2, engine.requests.size(), "换语言后缓存应失效并重新翻译");
+    }
+
+    @Test
+    void autoDetectModeRunsDetectorAndPassesEffectiveSourceToEngine() {
+        RecordingDetector detector = new RecordingDetector();
+        detector.next = "ja";
+        SourceCapturingEngine capturingEngine = new SourceCapturingEngine();
+        TranslationFlow detectingFlow = new TranslationFlow(
+                selectionReader, capturingEngine, view, status, history, executor, detector);
+        try {
+            detectingFlow.setLanguages("auto", "zh-Hans");
+            detectingFlow.translateText("こんにちは世界");
+            await(() -> !capturingEngine.requests.isEmpty());
+
+            assertEquals(1, detector.calls.get(), "auto 模式下检测器应被调用一次");
+            assertEquals("ja", capturingEngine.effectiveSources.get(0),
+                    "检测出的源语言应作为 effectiveSource 传入引擎");
+        } finally {
+            detectingFlow.close();
+        }
+    }
+
+    @Test
+    void sameLanguageDoesNotSkipRequestedOutputOrCustomPrompt() {
+        for (String option : List.of("phonetic", "explanation", "examples", "custom")) {
+            var settings = TranslationSettings.defaults();
+            settings.setShowPhonetic(option.equals("phonetic"));
+            settings.setShowExplanation(option.equals("explanation"));
+            settings.setShowExamples(option.equals("examples"));
+            if (option.equals("custom")) {
+                settings.setPromptPreset("custom");
+                settings.setCustomPrompt("Give the etymology.");
+            }
+            var calls = new AtomicInteger();
+            var service = new TranslationService(settings, "test-key") {
+                @Override
+                public CompletableFuture<TranslationResult> translate(String text, StreamListener listener, String source) {
+                    assertEquals("ja", source);
+                    calls.incrementAndGet();
+                    return CompletableFuture.completedFuture(result(option));
+                }
+            };
+            flow.configure(new TranslationServiceEngine(service), "auto", "ja", option);
+            flow.translateText("こんにちは");
+            assertEquals(1, calls.get(), option);
+            assertTrue(view.events.contains("complete:" + option));
+        }
+    }
+
+    @Test
+    void autoDetectWithSourceEqualToTargetShortCircuitsWithoutRequest() {
+        RecordingDetector detector = new RecordingDetector();
+        detector.next = "en";
+        SourceCapturingEngine capturingEngine = new SourceCapturingEngine();
+        TranslationFlow detectingFlow = new TranslationFlow(
+                selectionReader, capturingEngine, view, status, history, executor, detector);
+        try {
+            detectingFlow.setLanguages("auto", "en");
+            detectingFlow.translateText("Hello world, this is a test.");
+            await(() -> view.events.contains("show:Hello world, this is a test.:Hello world, this is a test."));
+
+            assertEquals(0, capturingEngine.requests.size(), "原文即目标语言时应短路，不发起请求");
+            // 短路结果不写缓存：本地检测是启发式的，误判的回显不能被缓存固化。
+            // 代价只是重复一次本地检测（微秒级），行为不受影响。
+            assertEquals(0, detectingFlow.cachedTranslationCount(), "短路结果不应写入缓存");
+
+            // 再次划词同一文本：无缓存也应再次短路，依然零请求。
+            view.events.clear();
+            detector.next = "en";
+            detectingFlow.translateText("Hello world, this is a test.");
+            await(() -> view.events.contains("show:Hello world, this is a test.:Hello world, this is a test."));
+            assertEquals(0, capturingEngine.requests.size(), "无缓存时重复短路仍不应发起请求");
+            assertTrue(status.events.contains("result:Hello world, this is a test."));
+        } finally {
+            detectingFlow.close();
+        }
+    }
+
+    @Test
+    void ambiguousChineseRequiresTranslationForBothScriptVariants() {
+        RecordingDetector detector = new RecordingDetector();
+        detector.next = "zh";
+        SourceCapturingEngine capturingEngine = new SourceCapturingEngine();
+        TranslationFlow detectingFlow = new TranslationFlow(
+                selectionReader, capturingEngine, view, status, history, executor, detector);
+        try {
+            detectingFlow.setLanguages("auto", "zh-Hans");
+            detectingFlow.translateText("\u8edf\u9ad4\u958b\u767c");
+            assertEquals(1, capturingEngine.requests.size());
+            assertFalse(view.events.stream().anyMatch(e -> e.startsWith("show:")));
+
+            // 繁体目标不能短路：检测器无法区分简繁，简体原文仍需转换。
+            view.events.clear();
+            detector.next = "zh";
+            detectingFlow.setLanguages("auto", "zh-Hant");
+            detectingFlow.translateText("你好世界，这是一段测试文本");
+            assertEquals(2, capturingEngine.requests.size());
+            assertEquals("zh", capturingEngine.effectiveSources.get(0));
+        } finally {
+            detectingFlow.close();
+        }
+    }
+
+    @Test
+    void manualSourceLanguageSkipsDetector() {
+        RecordingDetector detector = new RecordingDetector();
+        SourceCapturingEngine capturingEngine = new SourceCapturingEngine();
+        TranslationFlow detectingFlow = new TranslationFlow(
+                selectionReader, capturingEngine, view, status, history, executor, detector);
+        try {
+            detectingFlow.setLanguages("en", "zh-Hans");
+            detectingFlow.translateText("hello");
+            await(() -> !capturingEngine.requests.isEmpty());
+
+            assertEquals(0, detector.calls.get(), "手动指定源语言时不应调用检测器");
+            assertNull(capturingEngine.effectiveSources.get(0),
+                    "手动模式下不传 effectiveSource，由 settings 决定");
+        } finally {
+            detectingFlow.close();
+        }
+    }
+
     private static TranslationResult result(String text) {
         return new TranslationResult("hello", text, "test-model");
     }
@@ -181,10 +600,80 @@ class TranslationFlowTest {
         assertTrue(condition.getAsBoolean(), "等待流程事件超时");
     }
 
+    private static final class RecordingDetector implements LanguageDetector {
+        private final AtomicInteger calls = new AtomicInteger();
+        private volatile String next = LanguageDetector.UNKNOWN;
+
+        @Override
+        public String detect(String text) {
+            calls.incrementAndGet();
+            return next;
+        }
+    }
+
+    /** 记录三参 translate 的 effectiveSourceLanguage：验证检测值确实传到了引擎层。 */
+    private static final class SourceCapturingEngine implements TranslationEngine {
+        private final List<CompletableFuture<TranslationResult>> requests = new CopyOnWriteArrayList<>();
+        private final List<String> effectiveSources = new CopyOnWriteArrayList<>();
+
+        @Override
+        public CompletableFuture<TranslationResult> translate(String text, Listener listener,
+                                                              String effectiveSourceLanguage) {
+            effectiveSources.add(effectiveSourceLanguage);
+            CompletableFuture<TranslationResult> request = new CompletableFuture<>();
+            requests.add(request);
+            return request;
+        }
+
+        @Override
+        public CompletableFuture<TranslationResult> translate(String text, Listener listener) {
+            return translate(text, listener, null);
+        }
+    }
+
+    /** 换引擎必须掐断旧引擎的在途请求：迟到结果不得进视图、缓存或历史。 */
+    @Test
+    void setEngineCancelsInFlightRequestAndIgnoresLateResults() {
+        FakeTranslationEngine first = new FakeTranslationEngine();
+        TranslationFlow flow = new TranslationFlow(selectionReader, first, view, status, history, executor);
+        try {
+            flow.translateText("Hello world");
+            await(() -> !first.requests.isEmpty());
+            CompletableFuture<TranslationResult> oldTask = first.requests.get(0);
+
+            flow.setEngine(new FakeTranslationEngine());
+
+            assertTrue(oldTask.isCancelled(), "换引擎应取消旧引擎的在途请求");
+
+            // 模拟旧引擎迟到：先吐增量，再完成。
+            first.listeners.get(0).onDelta("stale");
+            oldTask.complete(new TranslationResult("Hello world", "旧引擎译文", "old-model"));
+            await(() -> oldTask.isDone());
+
+            // 换上新引擎后一切照常工作。
+            FakeTranslationEngine second = new FakeTranslationEngine();
+            flow.setEngine(second);
+            flow.translateText("Hello world");
+            await(() -> !second.requests.isEmpty());
+            second.requests.get(0).complete(new TranslationResult("Hello world", "新译文", "new-model"));
+            // 成功路径走 completeStream（流式收尾），不是 show。
+            await(() -> view.events.contains("complete:新译文"));
+
+            assertFalse(view.events.contains("show:Hello world:旧引擎译文"), "被换掉的引擎不得再更新视图");
+            assertFalse(view.events.contains("append:stale"), "被换掉的引擎不得再推送流式增量");
+            // 历史里只应有新引擎的成功记录，旧引擎的迟到结果不得写入。
+            assertEquals(1, history.records.size());
+            assertEquals("新译文", history.records.get(0).getTranslatedText());
+        } finally {
+            flow.close();
+        }
+    }
+
     private static final class FakeSelectionReader implements SelectionReader {
         private final AtomicInteger reads = new AtomicInteger();
         private final AtomicInteger completedReads = new AtomicInteger();
         private volatile SelectionResult next = SelectionResult.success("selected text", false);
+        private volatile RuntimeException failure;
         private volatile long capturedWindow;
         private volatile Long lastWindow;
         private volatile boolean block;
@@ -219,6 +708,9 @@ class TranslationFlowTest {
                         return SelectionResult.failure("读取被中断");
                     }
                     block = false;
+                }
+                if (failure != null) {
+                    throw failure;
                 }
                 return next;
             } finally {
@@ -287,6 +779,11 @@ class TranslationFlowTest {
         @Override
         public void show(String originalText, String translatedText) {
             events.add("show:" + originalText + ":" + translatedText);
+        }
+
+        @Override
+        public void beginPreparing() {
+            events.add("preparing");
         }
 
         @Override

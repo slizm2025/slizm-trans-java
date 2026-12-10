@@ -27,10 +27,39 @@ import java.util.concurrent.Executors;
 import java.util.function.LongConsumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AppModelQuickLanguageTest {
     @TempDir
     Path tempDir;
+
+    @Test
+    void rebindPassesBothIndependentSettingsToHotkeyService() throws Exception {
+        SettingsStore settingsStore = new SettingsStore(tempDir.resolve("settings.json"));
+        TranslationSettings initial = TranslationSettings.defaults();
+        initial.setHotkey("CTRL+SHIFT+T");
+        initial.setDoubleAltEnabled(true);
+        initial.setSelectionHttpEnabled(false);
+        settingsStore.save(initial);
+        TestHotkeyService hotkeys = new TestHotkeyService();
+        AppModel model = new AppModel(settingsStore, new InMemorySecretStore(),
+                new UiaSelectionSidecarClient(tempDir.resolve("missing-sidecar.exe"), 1, new ObjectMapper()),
+                new ConnectionTester(HttpClient.newHttpClient()), hotkeys);
+        try {
+            assertTrue(model.rebindHotkey());
+            assertEquals("CTRL+SHIFT+T", hotkeys.lastConfiguration.getDisplay());
+            assertTrue(hotkeys.lastDoubleAltEnabled);
+
+            TranslationSettings updated = model.getSettings();
+            updated.setDoubleAltEnabled(false);
+            model.saveSettings(updated, "test-key");
+            assertEquals("CTRL+SHIFT+T", hotkeys.lastConfiguration.getDisplay());
+            assertFalse(hotkeys.lastDoubleAltEnabled);
+        } finally {
+            model.shutdown();
+        }
+    }
 
     @Test
     void quickLanguageChangeRetranslatesProvidedText() throws Exception {
@@ -81,8 +110,13 @@ class AppModelQuickLanguageTest {
     }
 
     private static final class TestHotkeyService extends GlobalHotkeyService {
+        private HotkeyConfiguration lastConfiguration;
+        private boolean lastDoubleAltEnabled;
+
         @Override
-        public synchronized boolean register(HotkeyConfiguration configuration, LongConsumer callback) {
+        public synchronized boolean register(HotkeyConfiguration configuration, boolean doubleAltEnabled, LongConsumer callback) {
+            lastConfiguration = configuration;
+            lastDoubleAltEnabled = doubleAltEnabled;
             return true;
         }
 
@@ -113,6 +147,10 @@ class AppModelQuickLanguageTest {
 
         @Override
         public void show(String originalText, String translatedText) {
+        }
+
+        @Override
+        public void beginPreparing() {
         }
 
         @Override

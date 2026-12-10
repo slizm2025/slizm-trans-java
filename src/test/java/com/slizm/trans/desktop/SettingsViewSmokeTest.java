@@ -14,6 +14,7 @@ import javafx.fxml.FXMLLoader;
 import javafx.scene.Node;
 import javafx.scene.control.Accordion;
 import javafx.scene.control.Button;
+import javafx.scene.control.CheckBox;
 import javafx.scene.control.ComboBox;
 import javafx.scene.control.PasswordField;
 import javafx.scene.control.TextArea;
@@ -127,10 +128,12 @@ class SettingsViewSmokeTest {
             throw new AssertionError("设置页提示词加载失败", failure.get());
         }
         assertNotNull(prompt.get());
-        assertTrue(prompt.get().contains("When the selected text is a standalone technical term or identifier"));
-        assertTrue(prompt.get().contains("camelCase"));
-        assertTrue(prompt.get().contains("full English name"));
-        assertTrue(prompt.get().equals(PromptPresets.GENERAL.template()));
+        // 展示的正文就是实际保存并发送的模板；技术术语规则已改为运行时按输入追加，
+        // 不再写进模板（否则每个短单词都要背 150+ token）。
+        assertEquals(PromptPresets.GENERAL.template(), prompt.get());
+        assertTrue(prompt.get().contains("{source}"));
+        assertTrue(prompt.get().contains("{target}"));
+        assertFalse(prompt.get().contains("When the selected text is a standalone technical term or identifier"));
     }
 
     @Test
@@ -152,6 +155,12 @@ class SettingsViewSmokeTest {
                 loader.load();
                 SettingsController controller = loader.getController();
                 controller.setAppModel(appModel);
+                // 挂到 Scene 并强制 CSS：模型下拉（可编辑 ComboBox）的文本编辑器
+                // 要等 skin 初始化才存在，未入景的树不会应用皮肤。
+                javafx.scene.Parent settingsRoot = loader.getRoot();
+                javafx.scene.Scene scene = new javafx.scene.Scene(settingsRoot);
+                settingsRoot.applyCss();
+                settingsRoot.layout();
 
                 @SuppressWarnings("unchecked")
                 ComboBox<ApiProfile> selector = (ComboBox<ApiProfile>) loader.getNamespace().get("profileSelector");
@@ -175,16 +184,17 @@ class SettingsViewSmokeTest {
                 java.util.List<TextField> textFields = findDescendants(addedPane, TextField.class);
                 TextField name = textFields.get(0);
                 TextField baseUrl = textFields.get(1);
-                TextField model = textFields.get(2);
                 PasswordField key = findDescendant(addedPane, PasswordField.class);
+                // 模型字段是可编辑 ComboBox，编辑器文本即当前值（选中与手工输入都落在这里）。
+                ComboBox<String> modelBox = modelBoxOf(addedPane);
+                assertNotNull(modelBox, "模型下拉应存在");
                 assertNotNull(name);
                 assertNotNull(baseUrl);
-                assertNotNull(model);
-                assertEquals("new-profile-model", model.getText());
+                assertEquals("new-profile-model", modelBox.getEditor().getText());
                 assertNotNull(key);
                 name.setText("备用网关");
                 baseUrl.setText("https://backup.example/v1");
-                model.setText("backup-model");
+                modelBox.getEditor().setText("backup-model");
                 key.setText("key-two");
 
                 addedPane.setExpanded(false);
@@ -201,8 +211,8 @@ class SettingsViewSmokeTest {
                 java.util.List<TextField> reloadedFields = findDescendants(addedPane, TextField.class);
                 assertEquals("备用网关", reloadedFields.get(0).getText());
                 assertEquals("https://backup.example/v1", reloadedFields.get(1).getText());
-                assertEquals("backup-model", reloadedFields.get(2).getText());
-                assertEquals("备用网关  · 当前使用", addedPane.getText());
+                assertEquals("backup-model", modelBoxOf(addedPane).getEditor().getText());
+                assertEquals("备用网关", addedPane.getText());
 
                 delete.fire();
                 assertEquals(1, selector.getItems().size());
@@ -218,6 +228,104 @@ class SettingsViewSmokeTest {
         appModel.shutdown();
         if (failure.get() != null) {
             throw new AssertionError("配置组交互测试失败", failure.get());
+        }
+    }
+
+    @Test
+    void doubleAltAndCombinationRemainIndependentAfterSaveAndReload(@TempDir Path tempDir) throws Exception {
+        ensureJavaFxStarted();
+        Path settingsPath = tempDir.resolve("settings.json");
+        SettingsStore settingsStore = new SettingsStore(settingsPath);
+        FileSecretStore secretStore = new FileSecretStore(tempDir.resolve("api-key.dat"));
+        AppModel appModel = new AppModel(
+                settingsStore,
+                secretStore,
+                new UiaSelectionSidecarClient(tempDir.resolve("missing-sidecar.exe"), 1, new ObjectMapper()),
+                new ConnectionTester(HttpClient.newHttpClient()),
+                new GlobalHotkeyService() {
+                    @Override
+                    public synchronized boolean register(
+                            com.slizm.trans.model.HotkeyConfiguration configuration,
+                            boolean doubleAltEnabled, java.util.function.LongConsumer callback) {
+                        return true;
+                    }
+                });
+
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        CountDownLatch done = new CountDownLatch(1);
+        Platform.runLater(() -> {
+            try {
+                FXMLLoader loader = new FXMLLoader(SettingsViewSmokeTest.class.getResource("/fxml/SettingsView.fxml"));
+                loader.load();
+                SettingsController controller = loader.getController();
+                controller.setAppModel(appModel);
+
+                CheckBox doubleAltCheck = (CheckBox) loader.getNamespace().get("doubleAltCheck");
+                TextField hotkeyField = (TextField) loader.getNamespace().get("hotkeyField");
+                Button recordButton = (Button) loader.getNamespace().get("recordHotkeyButton");
+                assertNotNull(doubleAltCheck);
+                assertNotNull(hotkeyField);
+                assertNotNull(recordButton);
+
+                // 1. 默认设置加载（ALT+D）：未勾选双击 Alt，录制按钮可用
+                assertFalse(doubleAltCheck.isSelected());
+                assertEquals("ALT+D", hotkeyField.getText());
+                assertFalse(recordButton.isDisabled());
+
+                // 2. 模拟录制了自定义快捷键 CTRL+SHIFT+T
+                hotkeyField.setText("CTRL+SHIFT+T");
+
+                // 3. Enable double Alt without replacing or disabling the combination.
+                doubleAltCheck.setSelected(true);
+                doubleAltCheck.getOnAction().handle(new javafx.event.ActionEvent());
+                assertEquals("CTRL+SHIFT+T", hotkeyField.getText());
+                assertFalse(recordButton.isDisabled());
+
+                var collect = SettingsController.class.getDeclaredMethod("collectSettings");
+                collect.setAccessible(true);
+                var candidate = (com.slizm.trans.model.TranslationSettings) collect.invoke(controller);
+                assertEquals("CTRL+SHIFT+T", candidate.getHotkey());
+                assertTrue(candidate.isDoubleAltEnabled());
+
+                // 4. 取消勾选双击 Alt：应回显默认或上次组合键
+                doubleAltCheck.setSelected(false);
+                doubleAltCheck.getOnAction().handle(new javafx.event.ActionEvent());
+                assertFalse(recordButton.isDisabled());
+                assertEquals("CTRL+SHIFT+T", hotkeyField.getText());
+
+                // 5. Save both options and reload.
+                candidate = (com.slizm.trans.model.TranslationSettings) collect.invoke(controller);
+                assertFalse(candidate.isDoubleAltEnabled());
+                assertEquals("CTRL+SHIFT+T", candidate.getHotkey());
+                com.slizm.trans.model.TranslationSettings altSettings = appModel.getSettings().copy();
+                altSettings.setHotkey("CTRL+SHIFT+T");
+                altSettings.setDoubleAltEnabled(true);
+                altSettings.setSelectionHttpEnabled(false);
+                var keys = java.util.Map.of(altSettings.getActiveApiProfileId(), "test-key");
+                appModel.saveSettings(altSettings, keys);
+                controller.setAppModel(appModel);
+                assertTrue(doubleAltCheck.isSelected());
+                assertEquals("CTRL+SHIFT+T", hotkeyField.getText());
+                assertFalse(recordButton.isDisabled());
+
+                // 6. 重置回普通快捷键再 loadFromModel
+                altSettings.setHotkey("ALT+D");
+                altSettings.setDoubleAltEnabled(false);
+                appModel.saveSettings(altSettings, keys);
+                controller.setAppModel(appModel);
+                assertFalse(doubleAltCheck.isSelected());
+                assertEquals("ALT+D", hotkeyField.getText());
+                assertFalse(recordButton.isDisabled());
+            } catch (Throwable t) {
+                failure.set(t);
+            } finally {
+                done.countDown();
+            }
+        });
+        assertTrue(done.await(15, TimeUnit.SECONDS), "双击 Alt 模式切换测试超时");
+        appModel.shutdown();
+        if (failure.get() != null) {
+            throw new AssertionError("双击 Alt 模式切换测试失败", failure.get());
         }
     }
 
@@ -243,6 +351,12 @@ class SettingsViewSmokeTest {
             }
         }
         return null;
+    }
+
+    /** 配置组面板里的模型下拉（面板内唯一的 ComboBox）。 */
+    @SuppressWarnings("unchecked")
+    private static ComboBox<String> modelBoxOf(Node pane) {
+        return (ComboBox<String>) findDescendant(pane, ComboBox.class);
     }
 
     private static <T extends Node> java.util.List<T> findDescendants(

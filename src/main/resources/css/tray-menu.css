@@ -1,0 +1,60 @@
+/*
+ * SlizmTrans tray menu
+ *
+ * 深色 Carbon 风格，与翻译面板（panel.css）同一设计语言：
+ * #171A1F 卡片、#343942 描边、薄荷 #79DCAE 强调、圆角 + 柔和阴影。
+ * 该样式表挂在 ContextMenu 自身 Scene 的 stylesheets 上（见 Tray.attachTrayStylesheet）。
+ */
+
+.tray-menu {
+    -fx-background-color: #171A1F;
+    -fx-background-radius: 10;
+    -fx-border-color: #343942;
+    -fx-border-radius: 10;
+    -fx-border-width: 1;
+    -fx-padding: 6;
+    -fx-effect: dropshadow(three-pass-box, rgba(5,7,10,0.62), 18, 0.08, 0, 6);
+}
+
+.tray-menu .menu-item {
+    -fx-background-color: transparent;
+    -fx-background-radius: 6;
+    -fx-padding: 7 14 7 10;
+    -fx-graphic-text-space: 9;
+    -fx-cursor: hand;
+}
+
+.tray-menu .menu-item .label {
+    -fx-font-family: "Microsoft YaHei UI";
+    -fx-font-size: 12px;
+    -fx-font-weight: 500;
+    -fx-text-fill: #CFD3DA;
+}
+
+.tray-menu .menu-item:hover,
+.tray-menu .menu-item:focused {
+    -fx-background-color: #2A473A;
+}
+
+.tray-menu .menu-item:hover .label,
+.tray-menu .menu-item:focused .label {
+    -fx-text-fill: #D9F8E8;
+}
+
+/* 菜单项前导图标：薄荷色单色符号（译 / ⚙ / ⌫ / ⏻） */
+.tray-menu-icon {
+    -fx-font-family: "Microsoft YaHei UI", "Segoe UI Symbol";
+    -fx-font-size: 12px;
+    -fx-text-fill: #79DCAE;
+    -fx-min-width: 18;
+    -fx-alignment: center;
+}
+
+.tray-menu .separator:horizontal {
+    -fx-padding: 4 8 4 8;
+}
+
+.tray-menu .separator:horizontal .line {
+    -fx-border-color: #2A2F37 transparent transparent transparent;
+    -fx-border-width: 1 0 0 0;
+}

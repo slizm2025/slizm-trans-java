@@ -108,6 +108,16 @@ class PanelBehaviorTest {
     }
 
     @Test
+    void lateFailureCannotReopenDismissedStream() throws Exception {
+        var view = new com.slizm.trans.translation.PanelTranslationView();
+        view.beginStream("原文", 42L);
+        runOnFx(() -> ((Button) scene().lookup(".close-button")).fire());
+        assertFalse(isPanelShowing());
+        view.completeStream("翻译失败: network down", 42L);
+        runOnFx(() -> assertFalse(isPanelShowing()));
+    }
+
+    @Test
     void newerFxRequestIsNotOverwrittenByQueuedBackgroundResult() throws Exception {
         var view = new com.slizm.trans.translation.PanelTranslationView();
         runOnFx(() -> {

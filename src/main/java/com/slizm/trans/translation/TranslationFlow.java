@@ -224,6 +224,11 @@ public final class TranslationFlow implements AutoCloseable {
             String effectiveSource = null;
             if (isAutoDetect(sourceLanguage)) {
                 effectiveSource = languageDetector.detect(text);
+                // 汉字和假名共存时，不能排除夹杂中文，也不能提示模型按日译日处理。
+                if ("ja".equalsIgnoreCase(effectiveSource) && "ja".equalsIgnoreCase(targetLanguage)
+                        && text.codePoints().anyMatch(cp -> Character.UnicodeScript.of(cp) == Character.UnicodeScript.HAN)) {
+                    effectiveSource = LanguageDetector.UNKNOWN;
+                }
                 if (engine != null && engine.allowsSameLanguageEcho()
                         && !LanguageDetector.UNKNOWN.equals(effectiveSource)
                         && sameLanguageForShortCircuit(effectiveSource, targetLanguage)
@@ -252,9 +257,8 @@ public final class TranslationFlow implements AutoCloseable {
 
             TranslationEngine active = engine;
             if (active == null) {
-                showOnCurrentRequest(token, () -> view.show(text, "翻译服务未初始化"));
+                finishFailedStream(token, session, "翻译服务未初始化");
                 deferredStatus = () -> statusReporter.failed("翻译服务未初始化");
-                latency.abandon(session);
                 break submit;
             }
 
@@ -436,13 +440,13 @@ public final class TranslationFlow implements AutoCloseable {
                 }
                 log.warn("翻译失败: {}", cause.toString());
                 String message = userFacingMessage(cause);
-                showOnCurrentRequest(token, () -> view.show(originalText, "翻译失败: " + message));
+                finishFailedStream(token, session, "翻译失败: " + message);
                 statusReporter.failed(message);
                 return;
             }
             if (result == null) {
                 String message = "翻译未返回结果";
-                showOnCurrentRequest(token, () -> view.show(originalText, message));
+                finishFailedStream(token, session, message);
                 statusReporter.failed(message);
                 return;
             }
@@ -499,11 +503,12 @@ public final class TranslationFlow implements AutoCloseable {
         return !closed && requestCounter.get() == token;
     }
 
-    /** 校验与视图写入同一锁段执行：无锁版本会在 setEngine 窗口内把旧内容投到新请求的面板上。 */
-    private void showOnCurrentRequest(int token, Runnable action) {
+    private void finishFailedStream(int token, long session, String message) {
+        // 只结束原面板会话，不重新打开用户已关闭的窗口，也不计入成功耗时。
+        latency.abandon(session);
         synchronized (requestLock) {
             if (isCurrent(token) && !preparingSelection) {
-                action.run();
+                view.completeStream(message, session);
             }
         }
     }

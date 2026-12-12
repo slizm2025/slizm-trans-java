@@ -489,6 +489,24 @@ class TranslationServiceTest {
         assertEquals(2, requestCount.get(), "日文原文原样返回（目标英文）应重试一次");
     }
 
+    @Test
+    void retriesUnchangedFrenchSentenceButNotShortWordWhenTargetIsEnglish() throws Exception {
+        responseMode.set("echo-source");
+        expectedPromptTarget.set("English (en)");
+        TranslationSettings settings = TranslationSettings.defaults();
+        settings.setBaseURL(baseUrl);
+        settings.setModelName("gpt-test");
+        settings.setSourceLanguage("fr");
+        settings.setTargetLanguage("en");
+        TranslationService service = new TranslationService(settings, "test-key", HttpClient.newHttpClient(), mapper);
+
+        service.translate("Bonjour tout le monde").get();
+        assertEquals(2, requestCount.get());
+
+        service.translate("Bonjour").get();
+        assertEquals(3, requestCount.get());
+    }
+
     /** 英文目标 + 英文原文：原样返回是正确行为，不该重试。 */
     @Test
     void doesNotRetryWhenSourceIsAlreadyEnglishAndTargetIsEnglish() throws Exception {

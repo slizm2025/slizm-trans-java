@@ -303,7 +303,7 @@ class TranslationFlowTest {
         flow.translateText("text");
         engine.requests.get(0).completeExceptionally(new IllegalStateException("network down"));
 
-        await(() -> view.events.stream().anyMatch(event -> event.contains("翻译失败: network down")));
+        assertEquals(List.of("begin:text", "complete:翻译失败: network down"), view.events);
         assertTrue(history.records.isEmpty());
         assertEquals(List.of("thinking", "failed:network down"), status.events);
     }
@@ -537,6 +537,16 @@ class TranslationFlowTest {
         } finally {
             detectingFlow.close();
         }
+    }
+
+    @Test
+    void japaneseTargetLeavesAmbiguousHanAndKanaToTheModel() {
+        SourceCapturingEngine capturing = new SourceCapturingEngine();
+        flow.configure(capturing, "auto", "ja", "test");
+        flow.translateText("こんにちは");
+        assertTrue(capturing.requests.isEmpty());
+        flow.translateText("请立即关闭窗口。こんにちは");
+        assertEquals(List.of(LanguageDetector.UNKNOWN), capturing.effectiveSources);
     }
 
     @Test

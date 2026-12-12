@@ -314,7 +314,7 @@ internal static class Program
         var (windowClass, processName) = WindowIdentity.Describe(hwnd);
         SelectionPayload Result(string? text) => FromText(text, "uia", windowClass, processName);
         if (hwnd == IntPtr.Zero || ClipboardSelection.ForegroundWindow() != hwnd) return Result(null);
-        var candidates = CollectUiaCandidates(hwnd, out var root);
+        var candidates = CollectUiaCandidates(hwnd, out var root, out var focus);
         if (root == null) return Result(null);
         string? Read(IEnumerable<AutomationElement> elements)
         {
@@ -345,7 +345,7 @@ internal static class Program
         if (selected == null)
         {
             candidates.Clear();
-            AddTextDescendants(candidates, root);
+            AddTextDescendants(candidates, DescendantRoot(root, focus));
             selected = Read(candidates);
         }
         return Result(ClipboardSelection.ForegroundWindow() == hwnd ? selected : null);
@@ -353,7 +353,7 @@ internal static class Program
 
     private static bool HasAnyUiaSelection(IntPtr sourceHwnd)
     {
-        var candidates = CollectUiaCandidates(sourceHwnd, out var sourceRoot);
+        var candidates = CollectUiaCandidates(sourceHwnd, out var sourceRoot, out var focus);
         foreach (var candidate in candidates)
         {
             if (HasTextSelection(candidate))
@@ -365,17 +365,22 @@ internal static class Program
         if (sourceRoot is not null)
         {
             candidates.Clear();
-            AddTextDescendants(candidates, sourceRoot);
+            AddTextDescendants(candidates, DescendantRoot(sourceRoot, focus));
             return candidates.Any(HasTextSelection);
         }
 
         return false;
     }
 
-    private static List<AutomationElement> CollectUiaCandidates(IntPtr sourceHwnd, out AutomationElement? sourceRoot)
+    // A sibling may retain a selection even though Ctrl+C targets the focused control.
+    internal static T DescendantRoot<T>(T root, T? focus) where T : class => focus ?? root;
+
+    private static List<AutomationElement> CollectUiaCandidates(IntPtr sourceHwnd, out AutomationElement? sourceRoot,
+        out AutomationElement? focus)
     {
         var candidates = new List<AutomationElement>();
         sourceRoot = null;
+        focus = null;
 
         if (sourceHwnd != IntPtr.Zero)
         {
@@ -396,6 +401,7 @@ internal static class Program
             var focused = AutomationElement.FocusedElement;
             if (sourceRoot is null || IsInSourceWindow(focused, sourceRoot))
             {
+                focus = focused;
                 var focusedCandidates = new List<AutomationElement>();
                 AddCandidate(focusedCandidates, focused);
                 AddAncestors(focusedCandidates);

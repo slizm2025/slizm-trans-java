@@ -14,6 +14,15 @@ Check(!HasSelection(), "no ranges");
 Check(!HasSelection((3, 3)), "a caret is not a selection");
 Check(HasSelection((3, 3), (5, 7)), "a later nonempty range is a selection");
 
+var caret = new Node(null);
+var document = new Node(null, new Node("selected"));
+var window = new Node(null, caret, document);
+string? Find(Node node) => node.Selection ?? node.Children.Select(Find).FirstOrDefault(text => text != null);
+Check(Find(Gate.DescendantRoot(window, caret)) == null, "a focused caret excludes a sibling selection");
+Check(Find(Gate.DescendantRoot(window, document)) == "selected", "focused document descendants remain searchable");
+Check(Find(Gate.DescendantRoot(window, window)) == "selected", "window focus permits document lookup");
+Check(Find(Gate.DescendantRoot(window, null)) == "selected", "missing focus preserves window fallback");
+
 uint[] supported = [13, 0xc001];
 var data = new Dictionary<uint, byte[]> { [13] = [65, 0], [0xc001] = [1, 2, 3] };
 var full = ClipboardSelection.CaptureFormats(supported, supported, f => data[f], out _);
@@ -30,3 +39,5 @@ uint[] oleText = [13, 49161, 49171, 16, 1, 7];
 Check(ClipboardSelection.CaptureFormats(oleText, [13, 16, 1, 7],
         _ => throw new Exception("must not render OLE payloads"), out refused) == null && refused == 49161,
     "OLE text selects the read-only route before rendering or snapshotting any format");
+
+record Node(string? Selection, params Node[] Children);

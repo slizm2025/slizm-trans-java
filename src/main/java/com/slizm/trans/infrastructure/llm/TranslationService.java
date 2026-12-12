@@ -595,10 +595,10 @@ public class TranslationService {
             return false;
         }
         String sourceLanguage = settings.getSourceLanguage() == null ? "" : settings.getSourceLanguage();
-        // 不能因为"目标是英文"就一刀切跳过：ja→en 时模型把日文原样送回来，
-        // 正是需要严格重试的失败情形。判断依据必须是"原文本身是否已经像英文"。
-        if (isLikelyAlreadyTargetLanguage(source)
-                || sourceLanguage.equalsIgnoreCase(settings.getTargetLanguage())) {
+        // 只有自动检测时才按字符猜测语种，避免把用户指定的法语误当成英语。
+        boolean auto = sourceLanguage.isBlank() || "auto".equalsIgnoreCase(sourceLanguage);
+        if (sourceLanguage.equalsIgnoreCase(settings.getTargetLanguage())
+                || (auto && isLikelyAlreadyTargetLanguage(source))) {
             return false;
         }
 
@@ -683,11 +683,6 @@ public class TranslationService {
         return false;
     }
 
-    /**
-     * 文本是否以拉丁字母为主。用于英文目标下的"原样返回"判定：
-     * 拉丁系原文原样返回多半是正确的（专有名词、术语），
-     * 而其他脚本（日文/中文/西里尔）原样返回则一定是没翻译。
-     */
     private static boolean isPredominantlyLatin(String text) {
         if (text == null) {
             return false;
